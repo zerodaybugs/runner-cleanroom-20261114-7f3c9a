@@ -37,7 +37,7 @@ jobs:
           path = Path(sys.argv[1])
           source = path.read_text(encoding='utf-8')
           old = 'echo V20_PATCH_CHAIN_GATE=PASS\n'
-          new = r'''V24_DIR="$GITHUB_WORKSPACE/v24-hash"
+          new = r"""V24_DIR="$GITHUB_WORKSPACE/v24-hash"
           mkdir -p "$V24_DIR"
           scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$V24_DIR/HARNESS_V21_PATCH.json" > "$V24_DIR/HARNESS_V21_PATCH.stdout" 2> "$V24_DIR/HARNESS_V21_PATCH.stderr"
           test "$(sha256sum "$RUN" | awk '{print $1}')" = 'c8b83bbf3aa91ba91b73771cabea69c521cdbd7fe6f21beed84191bf8635da9a'
@@ -113,7 +113,7 @@ jobs:
           cat "$V24_DIR/receipt.json"
           echo V24_ABSOLUTE_EVIDENCE_HASH_GATE=PASS
           echo V20_PATCH_CHAIN_GATE=PASS
-          '''
+          """
           if source.count(old) != 1:
               raise SystemExit(f'final anchor count={source.count(old)}')
           path.write_text(source.replace(old,new,1),encoding='utf-8')
