@@ -1,0 +1,125 @@
+name: Derive Aspire v24 absolute-evidence harness hash
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/_temporary-aspire-v24-absolute-evidence-hash-gate-20261128.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  derive-hash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Reconstruct v21 and derive absolute-evidence v24 hash
+        shell: bash
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$WRAPPING_KEY_B64"
+          test "$(sha256sum scripts/aspire-v21-apply.sh | awk '{print $1}')" = \
+            '22051d15451929bb6f28a2efd491978c3855d24dfcd62881aef023fdf56c0b9b'
+
+          cp scripts/aspire-v20-patch-chain-gate.sh /tmp/aspire-v20-v24-hash-gate.sh
+          python3 - /tmp/aspire-v20-v24-hash-gate.sh <<'PY_INJECT'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text(encoding='utf-8')
+          old = 'echo V20_PATCH_CHAIN_GATE=PASS\n'
+          new = r'''V24_DIR="$GITHUB_WORKSPACE/v24-hash"
+          mkdir -p "$V24_DIR"
+          scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$V24_DIR/HARNESS_V21_PATCH.json" > "$V24_DIR/HARNESS_V21_PATCH.stdout" 2> "$V24_DIR/HARNESS_V21_PATCH.stderr"
+          test "$(sha256sum "$RUN" | awk '{print $1}')" = 'c8b83bbf3aa91ba91b73771cabea69c521cdbd7fe6f21beed84191bf8635da9a'
+          test "$(sha256sum "$BROWSER" | awk '{print $1}')" = 'a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e'
+          cp "$RUN" "$V24_DIR/run-v21.sh"
+          python3 - "$V24_DIR/run-v21.sh" "$V24_DIR/receipt.json" <<'PY_ABSOLUTE_EVIDENCE'
+          from pathlib import Path
+          import hashlib,json,sys
+
+          run_path=Path(sys.argv[1])
+          receipt_path=Path(sys.argv[2])
+          before=run_path.read_bytes()
+          source=before.decode('utf-8')
+
+          replacements=[
+              (
+                  'EVIDENCE="$PWD/evidence-aspire120006-macos-v20-trusted-yarp"',
+                  '''EVIDENCE="${ZDB_EVIDENCE_DIR:-$PWD/evidence-aspire120006-macos-v24-runtime-smoke}"
+          if [[ "$EVIDENCE" != /* ]]; then
+            EVIDENCE="$PWD/$EVIDENCE"
+          fi''',
+                  'evidence-directory',
+              ),
+              (
+                  'curl -fsS --connect-timeout 1 --max-time 2 "https://localhost:$dash/"',
+                  'curl --cacert "$DEV_CERT_PEM" -fsS --connect-timeout 1 --max-time 2 "https://localhost:$dash/"',
+                  'dashboard-readiness',
+              ),
+              (
+                  'curl -fsS --connect-timeout 1 --max-time 2 "https://localhost:$unusedhttps/"',
+                  'curl --cacert "$DEV_CERT_PEM" -fsS --connect-timeout 1 --max-time 2 "https://localhost:$unusedhttps/"',
+                  'yarp-readiness',
+              ),
+          ]
+          for old,new,label in replacements:
+              count=source.count(old)
+              if count != 1:
+                  raise SystemExit(f'{label} marker count={count}')
+              source=source.replace(old,new,1)
+
+          after=source.encode('utf-8')
+          run_path.write_bytes(after)
+          before_sha=hashlib.sha256(before).hexdigest()
+          after_sha=hashlib.sha256(after).hexdigest()
+          receipt={
+              'schema':'aspire-v24-absolute-evidence-hash-receipt-v1',
+              'inputRunSha256':before_sha,
+              'outputRunSha256':after_sha,
+              'changes':[
+                  'normalize ZDB_EVIDENCE_DIR to an absolute path before any working-directory transition',
+                  'use the exact exported development CA for Dashboard readiness',
+                  'use the exact exported development CA for trusted YARP readiness',
+              ],
+          }
+          receipt_path.write_text(json.dumps(receipt,indent=2,sort_keys=True)+'\n',encoding='utf-8')
+          print(f'V24_INPUT_RUN_SHA256={before_sha}')
+          print(f'V24_OUTPUT_RUN_SHA256={after_sha}')
+          PY_ABSOLUTE_EVIDENCE
+
+          bash -n "$V24_DIR/run-v21.sh"
+          python3 -m json.tool "$V24_DIR/receipt.json" >/dev/null
+          grep -Fq 'if [[ "$EVIDENCE" != /* ]]; then' "$V24_DIR/run-v21.sh"
+          grep -Fq 'EVIDENCE="$PWD/$EVIDENCE"' "$V24_DIR/run-v21.sh"
+          grep -Fq 'curl --cacert "$DEV_CERT_PEM"' "$V24_DIR/run-v21.sh"
+          if grep -Fq -- '--ignore-certificate-errors' "$V24_DIR/run-v21.sh" "$BROWSER"; then
+            echo 'forbidden browser certificate bypass present' >&2
+            exit 51
+          fi
+          if grep -Fq 'ignoreHTTPSErrors: true' "$V24_DIR/run-v21.sh" "$BROWSER"; then
+            echo 'forbidden Playwright certificate bypass present' >&2
+            exit 52
+          fi
+          cat "$V24_DIR/receipt.json"
+          echo V24_ABSOLUTE_EVIDENCE_HASH_GATE=PASS
+          echo V20_PATCH_CHAIN_GATE=PASS
+          '''
+          if source.count(old) != 1:
+              raise SystemExit(f'final anchor count={source.count(old)}')
+          path.write_text(source.replace(old,new,1),encoding='utf-8')
+          PY_INJECT
+
+          chmod 700 /tmp/aspire-v20-v24-hash-gate.sh
+          /tmp/aspire-v20-v24-hash-gate.sh
+
+          rm -rf v24-hash
