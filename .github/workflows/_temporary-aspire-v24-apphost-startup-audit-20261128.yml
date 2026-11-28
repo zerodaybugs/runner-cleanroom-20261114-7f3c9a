@@ -1,0 +1,82 @@
+name: Audit Aspire v24 generated AppHost startup contract
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v24-apphost-startup-audit-20261128.yml'
+      - 'scripts/aspire-v22-runtime-hardening.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  startup-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Reconstruct final v24 run and emit bounded startup contract
+        shell: bash
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          test -n "$WRAPPING_KEY_B64"
+          test "$(sha256sum scripts/aspire-v22-runtime-hardening.py | awk '{print $1}')" = \
+            '11ff9b4ac9012e72586fcc431985167a05ac68f1d2d449865fd36ba8e2a0cee2'
+
+          cp scripts/aspire-v21-patch-chain-gate.sh /tmp/v21-retain-startup-audit.sh
+          python3 scripts/aspire-v22-retain-v21-gate.py /tmp/v21-retain-startup-audit.sh
+          chmod 700 /tmp/v21-retain-startup-audit.sh
+          /tmp/v21-retain-startup-audit.sh
+
+          python3 scripts/aspire-v22-runtime-hardening.py \
+            patched-v13/run.sh v24-startup-audit-receipt.json
+          test "$(sha256sum patched-v13/run.sh | awk '{print $1}')" = \
+            'd9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9'
+
+          python3 - patched-v13/run.sh patched-v13/browser.js <<'PY_AUDIT'
+          from pathlib import Path
+          import hashlib,re,sys
+
+          patterns = [
+              r'^write_project\(\)', r'Program\.cs', r'DistributedApplication',
+              r'CreateBuilder', r'Build\(\)', r'Run\(\)', r'RunAsync',
+              r'WaitForShutdown', r'ASPNETCORE_URLS', r'ASPIRE_DASHBOARD',
+              r'ASPIRE_RESOURCE_SERVICE', r'AppHost:BrowserToken',
+              r'dotnet .*AppHost\.dll', r'apphost_pid', r'dashboard_ready',
+              r'login=', r'curl --cacert', r'DOTNET_ENVIRONMENT',
+              r'ASPIRE_ENABLE_CONTAINER_TUNNEL', r'WithReference',
+              r'WithExplicitStart', r'AddProject', r'AddContainer',
+              r'AddExecutable', r'AddResource', r'AddConnectionString',
+              r'WithEnvironment', r'WithEndpoint', r'WithHttpEndpoint',
+              r'WithHttpsEndpoint', r'WithOtlpExporter'
+          ]
+          rx=re.compile('|'.join(patterns),re.I)
+          for raw in sys.argv[1:]:
+              p=Path(raw)
+              lines=p.read_text(encoding='utf-8').splitlines()
+              selected=set()
+              for i,line in enumerate(lines):
+                  if rx.search(line):
+                      selected.update(range(max(0,i-5),min(len(lines),i+8)))
+              print(f'=== STARTUP_AUDIT {p} ===')
+              print(f'SHA256={hashlib.sha256(p.read_bytes()).hexdigest()}')
+              for i in sorted(selected):
+                  text=lines[i]
+                  text=re.sub(r'([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})','<redacted-email>',text)
+                  text=re.sub(r'([A-Fa-f0-9]{32,})','<redacted-hex>',text)
+                  print(f'{i+1:05d}: {text}')
+          PY_AUDIT
+
+          python3 - v24-startup-audit-receipt.json <<'PY_RECEIPT'
+          import json,sys
+          r=json.load(open(sys.argv[1],encoding='utf-8'))
+          assert r['schema']=='aspire-v24-runtime-hardening-receipt-v1'
+          assert r['outputRunSha256']=='d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9'
+          PY_RECEIPT
+          echo V24_APPHOST_STARTUP_AUDIT=PASS
