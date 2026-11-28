@@ -1,0 +1,171 @@
+name: Isolate Aspire 17 direct AppHost startup contract
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v25-direct-apphost-contract-gate-20261128.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direct-contract:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install exact .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.404
+          cache: false
+
+      - name: Build exact package-only AppHost and test direct launch
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/aspire-v25-direct-contract"
+          PROJ="$ROOT/AppHost"
+          mkdir -p "$PROJ/Properties" "$ROOT/evidence"
+
+          cat > "$ROOT/global.json" <<'EOF_GLOBAL'
+          {"sdk":{"version":"10.0.404","rollForward":"disable","allowPrerelease":false}}
+          EOF_GLOBAL
+          cat > "$PROJ/AppHost.csproj" <<'EOF_PROJECT'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+              <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.0" />
+            </ItemGroup>
+          </Project>
+          EOF_PROJECT
+          cat > "$PROJ/AppHost.cs" <<'EOF_CS'
+          var builder = DistributedApplication.CreateBuilder(args);
+          builder.Configuration["ASPIRE_ENABLE_CONTAINER_TUNNEL"] = "false";
+          builder.AddExecutable("victim", "/bin/sh", ".")
+              .WithArgs("-c", "exec /bin/sleep 600");
+          builder.Build().Run();
+          EOF_CS
+          cat > "$PROJ/appsettings.json" <<'EOF_JSON'
+          {"Logging":{"LogLevel":{"Default":"Debug","Microsoft.AspNetCore":"Information","Aspire.Hosting.Dcp":"Trace"}}}
+          EOF_JSON
+
+          (cd "$PROJ" && dotnet restore -v:minimal && dotnet build --no-restore -v:minimal) | tee "$ROOT/evidence/build.log"
+          APPHOST_DLL="$PROJ/bin/Debug/net10.0/AppHost.dll"
+          test -f "$APPHOST_DLL"
+          shasum -a 256 "$APPHOST_DLL" > "$ROOT/evidence/apphost-dll.sha256"
+
+          echo '=== GENERATED ASSEMBLY METADATA ==='
+          find "$PROJ/obj" -type f \( -name '*AssemblyInfo.cs' -o -name '*.g.cs' \) -print0 | \
+            xargs -0 grep -EHin 'AssemblyMetadata|DcpCliPath|DcpExtensionsPath|aspiredashboardpath|aspireterminalhostpath|IsAspireHost|AspireUseCliBundle' | \
+            sed "s#$ROOT#<ROOT>#g" | tee "$ROOT/evidence/assembly-metadata.txt" || true
+          echo '=== RELEVANT BUILD OUTPUTS ==='
+          find "$PROJ/bin/Debug/net10.0" -maxdepth 3 -type f | \
+            grep -Ei 'dcp|dashboard|aspire-managed|terminal|AppHost\.dll|Aspire\.Hosting' | \
+            sed "s#$ROOT#<ROOT>#g" | sort | tee "$ROOT/evidence/relevant-build-files.txt" || true
+          echo '=== NUGET TOOL PATHS ==='
+          find "$HOME/.nuget/packages" -maxdepth 8 -type f | \
+            grep -Ei '/aspire\.(hosting\.apphost|hosting\.orchestration|dashboard|cli)/.*(/dcp$|Aspire\.Dashboard(\.dll)?$|aspire-managed$|aspire$)' | \
+            sed "s#$HOME#<HOME>#g" | sort | tee "$ROOT/evidence/nuget-tool-paths.txt" || true
+
+          run_mode() {
+            local mode="$1" dashboard_url="$2" otlp_url="$3" resource_url="$4" probe_url="$5"
+            local out="$ROOT/evidence/$mode"
+            mkdir -p "$out/dcp"
+            local token
+            token="$(openssl rand -hex 16)"
+            (
+              cd "$PROJ"
+              ASPNETCORE_ENVIRONMENT=Development \
+              DOTNET_ENVIRONMENT=Development \
+              ASPNETCORE_URLS="$dashboard_url" \
+              ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL="$otlp_url" \
+              ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL="$resource_url" \
+              ASPIRE_DASHBOARD_FRONTEND_BROWSERTOKEN="$token" \
+              DCP_DIAGNOSTICS_LOG_FOLDER="$out/dcp" \
+              DCP_DIAGNOSTICS_LOG_LEVEL=debug \
+              DCP_PRESERVE_EXECUTABLE_LOGS=true \
+              dotnet "$APPHOST_DLL" > "$out/apphost.log" 2>&1
+            ) &
+            local pid=$!
+            printf '%s\n' "$pid" > "$out/apphost.pid"
+            local ready=0
+            for i in $(seq 1 45); do
+              if curl -fsS --connect-timeout 1 --max-time 2 "$probe_url" > "$out/probe.body" 2> "$out/probe.stderr"; then
+                ready=1
+                break
+              fi
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 1
+            done
+            printf 'READY=%s\nAPPHOST_ALIVE=%s\n' "$ready" "$(kill -0 "$pid" 2>/dev/null && echo 1 || echo 0)" > "$out/status.txt"
+            ps -axo pid,ppid,stat,etime,command > "$out/ps.txt" || true
+            lsof -nP -iTCP -sTCP:LISTEN > "$out/lsof-listen.txt" 2>&1 || true
+            pgrep -afil 'dcp|Aspire.Dashboard|AppHost|aspire-managed' > "$out/pgrep.txt" 2>&1 || true
+            find "$out/dcp" -maxdepth 4 -type f -print > "$out/dcp-files.txt" || true
+            kill "$pid" 2>/dev/null || true
+            sleep 2
+            pkill -f "$PROJ" 2>/dev/null || true
+            pkill -f 'dcp start-apiserver' 2>/dev/null || true
+            pkill -f 'dcp run-controllers' 2>/dev/null || true
+            pkill -f '/Aspire.Dashboard$' 2>/dev/null || true
+            return 0
+          }
+
+          run_mode http \
+            'http://localhost:19602' \
+            'http://localhost:19603' \
+            'http://localhost:19604' \
+            'http://localhost:19602/'
+
+          python3 - <<'PY_CERT'
+          import subprocess
+          subprocess.run(['dotnet','dev-certs','https','--clean'],check=True,timeout=45)
+          subprocess.run(['dotnet','dev-certs','https','--trust'],check=True,timeout=60)
+          subprocess.run(['dotnet','dev-certs','https','--check','--trust'],check=True,timeout=45)
+          PY_CERT
+          run_mode https \
+            'https://localhost:19701;http://localhost:19702' \
+            'https://localhost:19703' \
+            'https://localhost:19704' \
+            'https://localhost:19701/'
+
+          echo '=== HTTP RESULT ==='
+          cat "$ROOT/evidence/http/status.txt"
+          grep -Ei 'error|exception|fail|dashboard|dcp|listening|started|path|missing|required' "$ROOT/evidence/http/apphost.log" | tail -200 || true
+          cat "$ROOT/evidence/http/pgrep.txt" || true
+          cat "$ROOT/evidence/http/lsof-listen.txt" || true
+          echo '=== HTTPS RESULT ==='
+          cat "$ROOT/evidence/https/status.txt"
+          grep -Ei 'error|exception|fail|dashboard|dcp|listening|started|path|missing|required|certificate' "$ROOT/evidence/https/apphost.log" | tail -200 || true
+          cat "$ROOT/evidence/https/pgrep.txt" || true
+          cat "$ROOT/evidence/https/lsof-listen.txt" || true
+
+          python3 - "$ROOT/evidence/http/status.txt" "$ROOT/evidence/https/status.txt" <<'PY_ASSERT'
+          import pathlib,sys
+          statuses=[pathlib.Path(p).read_text() for p in sys.argv[1:]]
+          print('DIRECT_APPHOST_HTTP_READY=' + ('1' if 'READY=1' in statuses[0] else '0'))
+          print('DIRECT_APPHOST_HTTPS_READY=' + ('1' if 'READY=1' in statuses[1] else '0'))
+          if not any('READY=1' in s for s in statuses):
+              raise SystemExit('neither direct-launch mode reached Dashboard readiness')
+          PY_ASSERT
+
+      - name: Upload bounded startup diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aspire-v25-direct-apphost-contract
+          path: ${{ runner.temp }}/aspire-v25-direct-contract/evidence
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
