@@ -7,7 +7,7 @@ import pathlib
 import sys
 
 EXPECTED_INPUT_RUN_SHA256 = "c8b83bbf3aa91ba91b73771cabea69c521cdbd7fe6f21beed84191bf8635da9a"
-EXPECTED_OUTPUT_RUN_SHA256 = "15d852ebaab817a79954a0687d9dff18beb0efd6bd8c9a4dc44a2e426c40b2d7"
+EXPECTED_OUTPUT_RUN_SHA256 = "d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9"
 
 
 def sha256(data: bytes) -> str:
@@ -36,7 +36,10 @@ def main() -> int:
     source = replace_once(
         source,
         'EVIDENCE="$PWD/evidence-aspire120006-macos-v20-trusted-yarp"',
-        'EVIDENCE="${ZDB_EVIDENCE_DIR:-$PWD/evidence-aspire120006-macos-v22-runtime-smoke}"',
+        '''EVIDENCE="${ZDB_EVIDENCE_DIR:-$PWD/evidence-aspire120006-macos-v24-runtime-smoke}"
+if [[ "$EVIDENCE" != /* ]]; then
+  EVIDENCE="$PWD/$EVIDENCE"
+fi''',
         "evidence directory",
     )
     source = replace_once(
@@ -56,14 +59,14 @@ def main() -> int:
     after_bytes = run_path.read_bytes()
     after_sha = sha256(after_bytes)
     if after_sha != EXPECTED_OUTPUT_RUN_SHA256:
-        raise SystemExit(f"unexpected v22 run output SHA-256: {after_sha}")
+        raise SystemExit(f"unexpected v24 run output SHA-256: {after_sha}")
 
     receipt = {
-        "schema": "aspire-v22-runtime-hardening-receipt-v1",
+        "schema": "aspire-v24-runtime-hardening-receipt-v1",
         "inputRunSha256": before_sha,
         "outputRunSha256": after_sha,
         "changes": [
-            "runtime evidence directory is selected by ZDB_EVIDENCE_DIR",
+            "runtime evidence directory is selected by ZDB_EVIDENCE_DIR and normalized to an absolute path before any working-directory transition",
             "dashboard readiness uses the exact exported development CA",
             "trusted YARP readiness uses the exact exported development CA",
             "browser certificate bypass remains forbidden",
