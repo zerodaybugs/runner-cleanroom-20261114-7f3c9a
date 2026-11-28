@@ -1,0 +1,78 @@
+name: Aspire v24 macOS patch-only gate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v24-macos-patch-only-20261128.yml'
+      - 'scripts/aspire-v24-bootstrap-apply.sh'
+      - 'scripts/aspire-v22-runtime-hardening.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patch-only:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sealed clean-room inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Execute absolute-evidence patch chain only
+        shell: bash
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+          ZDB_PATCH_ONLY: '1'
+          ZDB_MATRIX_PROFILE: smoke
+          ZDB_EVIDENCE_DIR: evidence-aspire120006-macos-v24-patch-only
+        run: |
+          set -euo pipefail
+          test -n "$WRAPPING_KEY_B64"
+          test "$(shasum -a 256 scripts/aspire-v24-bootstrap-apply.sh | awk '{print $1}')" = \
+            '8eefdabfb9c589d1c6c9f3f33ee4b38ba42b627f6a5987f3d555ade769c85fd2'
+          test "$(shasum -a 256 scripts/aspire-v22-runtime-hardening.py | awk '{print $1}')" = \
+            '11ff9b4ac9012e72586fcc431985167a05ac68f1d2d449865fd36ba8e2a0cee2'
+          bash -n scripts/aspire-v24-bootstrap-apply.sh
+          python3 -m py_compile scripts/aspire-v22-runtime-hardening.py
+          bash scripts/aspire-v24-bootstrap-apply.sh
+
+          EVIDENCE=evidence-aspire120006-macos-v24-patch-only
+          test -f "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt"
+          grep -qx 'PATCH_CHAIN_STATUS=PASS' "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt"
+          grep -q '^V22_RUN_ACTUAL=d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9$' "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt"
+          grep -q '^V22_BROWSER_ACTUAL=a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e$' "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt"
+          python3 - "$EVIDENCE/HARNESS_V22_PATCH.json" <<'PY_RECEIPT'
+          import json,sys
+          receipt=json.load(open(sys.argv[1],encoding='utf-8'))
+          assert receipt['schema']=='aspire-v24-runtime-hardening-receipt-v1'
+          assert receipt['inputRunSha256']=='c8b83bbf3aa91ba91b73771cabea69c521cdbd7fe6f21beed84191bf8635da9a'
+          assert receipt['outputRunSha256']=='d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9'
+          assert any('normalized to an absolute path' in item for item in receipt['changes'])
+          print(json.dumps(receipt,indent=2,sort_keys=True))
+          PY_RECEIPT
+          grep -q 'd9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9  final-v24-runtime-run.sh' "$EVIDENCE/executed-run-hashes.txt"
+          if grep -R -Fq '15d852ebaab817a79954a0687d9dff18beb0efd6bd8c9a4dc44a2e426c40b2d7' "$EVIDENCE/HARNESS_V22_PATCH.json" "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt" "$EVIDENCE/executed-run-hashes.txt"; then
+            echo 'stale v22 final run hash found in v24 receipt family' >&2
+            exit 51
+          fi
+          cat "$EVIDENCE/PATCH_CHAIN_CHECKPOINTS.txt"
+          cat "$EVIDENCE/executed-run-hashes.txt"
+          echo V24_MACOS_PATCH_ONLY=PASS
+
+      - name: Upload metadata-only patch receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aspire-v24-macos-patch-only-receipts
+          path: |
+            evidence-aspire120006-macos-v24-patch-only/PATCH_CHAIN_CHECKPOINTS.txt
+            evidence-aspire120006-macos-v24-patch-only/executed-run-hashes.txt
+            evidence-aspire120006-macos-v24-patch-only/HARNESS_V16_PATCH.json
+            evidence-aspire120006-macos-v24-patch-only/HARNESS_V18_DIRECT_PATCH.json
+            evidence-aspire120006-macos-v24-patch-only/HARNESS_V20_PATCH.json
+            evidence-aspire120006-macos-v24-patch-only/HARNESS_V21_PATCH.json
+            evidence-aspire120006-macos-v24-patch-only/HARNESS_V22_PATCH.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
