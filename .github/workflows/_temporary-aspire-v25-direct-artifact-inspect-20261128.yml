@@ -34,12 +34,14 @@ jobs:
           unzip -q artifact.zip -d artifact
 
           redact() {
-            sed -E \
-              -e 's#/Users/runner[^ "'"']*#<RUNNER_PATH>#g' \
-              -e 's#/home/runner[^ "'"']*#<RUNNER_PATH>#g' \
-              -e 's#([Cc]ookie|[Tt]oken|[Ss]ecret|[Pp]assword|[Aa]uthorization|BrowserToken)([=: ]+)[^ ,;}]+#\1\2<redacted>#g' \
-              -e 's#(login\?t=)[-A-Za-z0-9_]+#\1<redacted>#g' \
-              -e 's#[0-9a-fA-F]{32,}#<redacted-hex>#g'
+            python3 -c 'import re,sys
+          s=sys.stdin.read()
+          s=re.sub(r"/Users/runner[^ \"\x27]*", "<RUNNER_PATH>", s)
+          s=re.sub(r"/home/runner[^ \"\x27]*", "<RUNNER_PATH>", s)
+          s=re.sub(r"(?i)(cookie|token|secret|password|authorization|BrowserToken)([=: ]+)[^ ,;}]+", r"\1\2<redacted>", s)
+          s=re.sub(r"(login\?t=)[-A-Za-z0-9_]+", r"\1<redacted>", s)
+          s=re.sub(r"[0-9a-fA-F]{32,}", "<redacted-hex>", s)
+          sys.stdout.write(s)'
           }
 
           echo '=== INVENTORY ==='
