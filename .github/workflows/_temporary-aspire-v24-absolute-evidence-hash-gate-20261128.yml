@@ -39,7 +39,7 @@ jobs:
           old = 'echo V20_PATCH_CHAIN_GATE=PASS\n'
           new = r"""V24_DIR="$GITHUB_WORKSPACE/v24-hash"
           mkdir -p "$V24_DIR"
-          scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$V24_DIR/HARNESS_V21_PATCH.json" > "$V24_DIR/HARNESS_V21_PATCH.stdout" 2> "$V24_DIR/HARNESS_V21_PATCH.stderr"
+          bash scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$V24_DIR/HARNESS_V21_PATCH.json" > "$V24_DIR/HARNESS_V21_PATCH.stdout" 2> "$V24_DIR/HARNESS_V21_PATCH.stderr"
           test "$(sha256sum "$RUN" | awk '{print $1}')" = 'c8b83bbf3aa91ba91b73771cabea69c521cdbd7fe6f21beed84191bf8635da9a'
           test "$(sha256sum "$BROWSER" | awk '{print $1}')" = 'a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e'
           cp "$RUN" "$V24_DIR/run-v21.sh"
