@@ -1,0 +1,185 @@
+name: Validate Aspire 17 direct HTTPS AppHost contract
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v26-direct-https-contract-gate-20261128.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direct-https-contract:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install exact .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.404
+          cache: false
+
+      - name: Build AppHost and validate authenticated HTTPS readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/aspire-v26-direct-https"
+          PROJ="$ROOT/AppHost"
+          EVIDENCE="$ROOT/evidence"
+          CERT_DIR="$ROOT/cert"
+          SYSTEM_KEYCHAIN=/Library/Keychains/System.keychain
+          PFX_PASS="$(openssl rand -hex 24)"
+          PFX="$CERT_DIR/aspire-devcert.pfx"
+          CERT_PEM="$CERT_DIR/aspire-devcert.crt"
+          KEY_PEM="$CERT_DIR/aspire-devcert.key"
+          mkdir -p "$PROJ/Properties" "$EVIDENCE/dcp" "$CERT_DIR"
+
+          cat > "$ROOT/global.json" <<'EOF_GLOBAL'
+          {"sdk":{"version":"10.0.404","rollForward":"disable","allowPrerelease":false}}
+          EOF_GLOBAL
+          cat > "$PROJ/AppHost.csproj" <<'EOF_PROJECT'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+              <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.0" />
+            </ItemGroup>
+          </Project>
+          EOF_PROJECT
+          cat > "$PROJ/AppHost.cs" <<'EOF_CS'
+          var builder = DistributedApplication.CreateBuilder(args);
+          builder.Configuration["ASPIRE_ENABLE_CONTAINER_TUNNEL"] = "false";
+          builder.AddExecutable("victim", "/bin/sh", ".")
+              .WithArgs("-c", "exec /bin/sleep 600");
+          builder.Build().Run();
+          EOF_CS
+          cat > "$PROJ/appsettings.json" <<'EOF_JSON'
+          {"Logging":{"LogLevel":{"Default":"Debug","Microsoft.AspNetCore":"Information","Aspire.Hosting.Dcp":"Trace"}}}
+          EOF_JSON
+
+          (cd "$PROJ" && dotnet restore -v:minimal && dotnet build --no-restore -v:minimal) | tee "$EVIDENCE/build.log"
+          APPHOST_DLL="$PROJ/bin/Debug/net10.0/AppHost.dll"
+          test -f "$APPHOST_DLL"
+          shasum -a 256 "$APPHOST_DLL" > "$EVIDENCE/apphost-dll.sha256"
+          grep -EHin 'AssemblyMetadata|DcpCliPath|DcpExtensionsPath|aspiredashboardpath|aspireterminalhostpath' \
+            "$PROJ/obj/Debug/net10.0/AppHost.AssemblyInfo.cs" > "$EVIDENCE/assembly-metadata.txt"
+
+          python3 - <<'PY_CLEAN'
+          import subprocess
+          subprocess.run(['dotnet','dev-certs','https','--clean'],check=True,timeout=45)
+          PY_CLEAN
+          python3 - "$PFX" "$PFX_PASS" <<'PY_EXPORT'
+          import subprocess,sys
+          subprocess.run(['dotnet','dev-certs','https','-ep',sys.argv[1],'-p',sys.argv[2]],check=True,timeout=60)
+          PY_EXPORT
+          test -s "$PFX"
+          openssl pkcs12 -in "$PFX" -passin "pass:$PFX_PASS" -clcerts -nokeys -out "$CERT_PEM"
+          openssl pkcs12 -in "$PFX" -passin "pass:$PFX_PASS" -nocerts -nodes -out "$KEY_PEM"
+          test -s "$CERT_PEM"
+          test -s "$KEY_PEM"
+          CERT_SHA1="$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
+          test "${#CERT_SHA1}" = 40
+          sudo -n security add-trusted-cert -d -r trustRoot -k "$SYSTEM_KEYCHAIN" "$CERT_PEM"
+          security verify-cert -c "$CERT_PEM" -p ssl > "$EVIDENCE/security-verify.txt" 2>&1
+          openssl x509 -in "$CERT_PEM" -noout -subject -issuer -serial -fingerprint -sha256 > "$EVIDENCE/cert-metadata.txt"
+
+          TOKEN="$(openssl rand -hex 16)"
+          cleanup() {
+            if [[ -n "${APPHOST_PID:-}" ]]; then kill "$APPHOST_PID" 2>/dev/null || true; fi
+            pkill -f "$PROJ" 2>/dev/null || true
+            pkill -f 'dcp start-apiserver' 2>/dev/null || true
+            pkill -f 'dcp run-controllers' 2>/dev/null || true
+            pkill -f '/Aspire.Dashboard$' 2>/dev/null || true
+            sudo -n security delete-certificate -Z "$CERT_SHA1" "$SYSTEM_KEYCHAIN" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          (
+            cd "$PROJ"
+            ASPNETCORE_ENVIRONMENT=Development \
+            DOTNET_ENVIRONMENT=Development \
+            ASPNETCORE_URLS='https://localhost:19801;http://localhost:19802' \
+            ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL='https://localhost:19803' \
+            ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL='https://localhost:19804' \
+            ASPIRE_DASHBOARD_FRONTEND_BROWSERTOKEN="$TOKEN" \
+            ASPNETCORE_Kestrel__Certificates__Default__Path="$PFX" \
+            ASPNETCORE_Kestrel__Certificates__Default__Password="$PFX_PASS" \
+            DCP_DIAGNOSTICS_LOG_FOLDER="$EVIDENCE/dcp" \
+            DCP_DIAGNOSTICS_LOG_LEVEL=debug \
+            DCP_PRESERVE_EXECUTABLE_LOGS=true \
+            dotnet "$APPHOST_DLL" > "$EVIDENCE/apphost.log" 2>&1
+          ) &
+          APPHOST_PID=$!
+          printf '%s\n' "$APPHOST_PID" > "$EVIDENCE/apphost.pid"
+
+          READY=0
+          LOGIN_CODE=000
+          HOME_CODE=000
+          for i in $(seq 1 90); do
+            if ! kill -0 "$APPHOST_PID" 2>/dev/null; then
+              break
+            fi
+            LOGIN_CODE="$(curl --cacert "$CERT_PEM" -sS \
+              --connect-timeout 1 --max-time 4 \
+              -D "$EVIDENCE/login.headers" \
+              -o "$EVIDENCE/login.body" \
+              -c "$EVIDENCE/cookies.txt" \
+              -w '%{http_code}' \
+              "https://localhost:19801/login?t=$TOKEN" 2> "$EVIDENCE/login.stderr" || true)"
+            if [[ "$LOGIN_CODE" =~ ^30[1278]$ ]]; then
+              HOME_CODE="$(curl --cacert "$CERT_PEM" -sS \
+                --connect-timeout 1 --max-time 4 \
+                -D "$EVIDENCE/home.headers" \
+                -o "$EVIDENCE/home.body" \
+                -b "$EVIDENCE/cookies.txt" \
+                -w '%{http_code}' \
+                'https://localhost:19801/' 2> "$EVIDENCE/home.stderr" || true)"
+              if [[ "$HOME_CODE" = 200 ]]; then
+                READY=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+
+          printf 'READY=%s\nLOGIN_CODE=%s\nHOME_CODE=%s\nAPPHOST_ALIVE=%s\n' \
+            "$READY" "$LOGIN_CODE" "$HOME_CODE" \
+            "$(kill -0 "$APPHOST_PID" 2>/dev/null && echo 1 || echo 0)" > "$EVIDENCE/status.txt"
+          ps -axo pid,ppid,stat,etime,command > "$EVIDENCE/ps.txt" || true
+          lsof -nP -iTCP -sTCP:LISTEN > "$EVIDENCE/lsof-listen.txt" 2>&1 || true
+          pgrep -afil 'dcp|Aspire.Dashboard|AppHost|aspire-managed|victim' > "$EVIDENCE/pgrep.txt" 2>&1 || true
+          find "$EVIDENCE/dcp" -maxdepth 5 -type f -print > "$EVIDENCE/dcp-files.txt" || true
+
+          echo '=== DIRECT HTTPS STATUS ==='
+          cat "$EVIDENCE/status.txt"
+          echo '=== APPHOST SIGNALS ==='
+          grep -Ei 'error|exception|fail|dashboard|dcp|listening|started|path|missing|required|certificate|endpoint|applicationUrl' "$EVIDENCE/apphost.log" | tail -400 || true
+          echo '=== PROCESS SIGNALS ==='
+          cat "$EVIDENCE/pgrep.txt" || true
+          cat "$EVIDENCE/lsof-listen.txt" || true
+
+          test "$READY" = 1
+          grep -Eq '^set-cookie:.*AspNetCore' "$EVIDENCE/login.headers" || \
+            grep -Eqi '^set-cookie:' "$EVIDENCE/login.headers"
+          grep -q '^\.AspNetCore' "$EVIDENCE/cookies.txt" || test -s "$EVIDENCE/cookies.txt"
+          echo ASPIRE_V26_DIRECT_HTTPS_CONTRACT=PASS
+
+      - name: Upload bounded HTTPS diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aspire-v26-direct-https-contract
+          path: ${{ runner.temp }}/aspire-v26-direct-https/evidence
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
