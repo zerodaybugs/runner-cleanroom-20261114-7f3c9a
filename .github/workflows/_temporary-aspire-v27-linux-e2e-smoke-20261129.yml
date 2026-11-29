@@ -1,4 +1,5 @@
 name: Aspire v27 Linux E2E smoke current versus natural fix
+# r2: certutil presence check does not treat its help exit status as failure
 
 on:
   push:
@@ -33,7 +34,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libnss3-tools
-          certutil -H >/dev/null
+          command -v certutil
           docker version
           docker info
           docker run --rm alpine:3.20 /bin/sh -c 'printf LINUX_E2E_DOCKER_READY'
@@ -50,9 +51,7 @@ jobs:
           RECEIPTS="$PWD/v27-receipts"
           mkdir -p "$RECEIPTS"
 
-          python3 -m py_compile \
-            scripts/aspire-v27-linux-port.py \
-            scripts/aspire-v22-runtime-hardening.py
+          python3 -m py_compile scripts/aspire-v27-linux-port.py scripts/aspire-v22-runtime-hardening.py
           bash -n scripts/aspire-v20-patch-chain-gate.sh
           bash -n scripts/aspire-v21-apply.sh
 
@@ -72,12 +71,9 @@ jobs:
 
           RUN=patched-v13/run.sh
           BROWSER=patched-v13/browser.js
-          bash scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$RECEIPTS/v21-receipt.json" \
-            > "$RECEIPTS/v21.stdout" 2> "$RECEIPTS/v21.stderr"
-          python3 scripts/aspire-v22-runtime-hardening.py "$RUN" "$RECEIPTS/v22-receipt.json" \
-            > "$RECEIPTS/v22.stdout" 2> "$RECEIPTS/v22.stderr"
-          python3 scripts/aspire-v27-linux-port.py "$RUN" "$BROWSER" "$RECEIPTS/v27-linux-port-receipt.json" \
-            > "$RECEIPTS/v27.stdout" 2> "$RECEIPTS/v27.stderr"
+          bash scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" "$RECEIPTS/v21-receipt.json" > "$RECEIPTS/v21.stdout" 2> "$RECEIPTS/v21.stderr"
+          python3 scripts/aspire-v22-runtime-hardening.py "$RUN" "$RECEIPTS/v22-receipt.json" > "$RECEIPTS/v22.stdout" 2> "$RECEIPTS/v22.stderr"
+          python3 scripts/aspire-v27-linux-port.py "$RUN" "$BROWSER" "$RECEIPTS/v27-linux-port-receipt.json" > "$RECEIPTS/v27.stdout" 2> "$RECEIPTS/v27.stderr"
 
           test "$(sha256sum "$RUN" | awk '{print $1}')" = df1b860f9bf491f1595ea5cf5279c146b019af8b5699c7e947321a0cae7f99c8
           test "$(sha256sum "$BROWSER" | awk '{print $1}')" = a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e
@@ -93,15 +89,13 @@ jobs:
           dotnet --list-runtimes > "$EVIDENCE/preflight/dotnet-runtimes.txt"
           docker version > "$EVIDENCE/preflight/docker-version.txt" 2>&1
           docker info > "$EVIDENCE/preflight/docker-info.txt" 2>&1
-          sha256sum "$RUN" "$BROWSER" scripts/aspire-v27-linux-port.py \
-            > "$EVIDENCE/preflight/executed-inputs.sha256"
+          sha256sum "$RUN" "$BROWSER" scripts/aspire-v27-linux-port.py > "$EVIDENCE/preflight/executed-inputs.sha256"
 
           set +e
-          timeout --signal=TERM --kill-after=60s 70m \
-            env \
-              ZDB_MATRIX_PROFILE=smoke \
-              ZDB_EVIDENCE_DIR="$EVIDENCE" \
-              bash "$RUN" \
+          timeout --signal=TERM --kill-after=60s 70m env \
+            ZDB_MATRIX_PROFILE=smoke \
+            ZDB_EVIDENCE_DIR="$EVIDENCE" \
+            bash "$RUN" \
             > "$RECEIPTS/matrix.stdout" 2> "$RECEIPTS/matrix.stderr"
           MATRIX_RC=$?
           set -e
@@ -110,7 +104,6 @@ jobs:
           cp -a "$RECEIPTS"/. "$EVIDENCE/preflight/"
           printf 'MATRIX_RC=%s\n' "$MATRIX_RC" > "$EVIDENCE/workflow-status.txt"
           printf 'matrix_rc=%s\n' "$MATRIX_RC" >> "$GITHUB_OUTPUT"
-          printf 'evidence_dir=%s\n' "$EVIDENCE" >> "$GITHUB_OUTPUT"
           exit "$MATRIX_RC"
 
       - name: Emit metadata-only smoke diagnostics
@@ -121,19 +114,12 @@ jobs:
           EVIDENCE="$PWD/evidence-aspire120006-linux-v27-smoke"
           echo '=== STATUS FILE PATHS ==='
           find "$EVIDENCE" -maxdepth 4 -type f \( \
-            -name status.txt -o \
-            -name assertion.txt -o \
-            -name readiness.txt -o \
-            -name post-browser-health.json -o \
-            -name login-token-shape.json -o \
-            -name framework-lane.txt -o \
-            -name dcp-scope-assertion.json -o \
-            -name browser-result.json -o \
-            -name fix-dll.sha256 -o \
-            -name workflow-status.txt -o \
-            -name matrix-profile.txt \
+            -name status.txt -o -name assertion.txt -o -name readiness.txt -o \
+            -name post-browser-health.json -o -name login-token-shape.json -o \
+            -name framework-lane.txt -o -name dcp-scope-assertion.json -o \
+            -name browser-result.json -o -name fix-dll.sha256 -o \
+            -name workflow-status.txt -o -name matrix-profile.txt \
           \) -print 2>/dev/null | sort || true
-          echo '=== TOP-LEVEL STATUS ==='
           cat "$EVIDENCE/workflow-status.txt" 2>/dev/null || true
           cat "$EVIDENCE/matrix-profile.txt" 2>/dev/null || true
 
@@ -148,8 +134,7 @@ jobs:
           umask 077
           EVIDENCE="$PWD/evidence-aspire120006-linux-v27-smoke"
           mkdir -p "$EVIDENCE" sealed-evidence
-          printf 'EXECUTE_OUTCOME=%s\nMATRIX_RC=%s\n' "$EXECUTE_OUTCOME" "$MATRIX_RC" \
-            > "$EVIDENCE/final-workflow-status.txt"
+          printf 'EXECUTE_OUTCOME=%s\nMATRIX_RC=%s\n' "$EXECUTE_OUTCOME" "$MATRIX_RC" > "$EVIDENCE/final-workflow-status.txt"
 
           python3 - "$EVIDENCE" evidence.plain.zip <<'PY_ZIP'
           from pathlib import Path
@@ -158,13 +143,12 @@ jobs:
           root=Path(sys.argv[1]); out=Path(sys.argv[2])
           with ZipFile(out,'w',compression=ZIP_DEFLATED,compresslevel=9) as z:
               for p in sorted(root.rglob('*')):
-                  if not p.is_file():
-                      continue
-                  rel=Path(root.name)/p.relative_to(root)
-                  zi=ZipInfo(str(rel),date_time=(2026,11,29,0,0,0))
-                  zi.compress_type=ZIP_DEFLATED
-                  zi.external_attr=0o600 << 16
-                  z.writestr(zi,p.read_bytes())
+                  if p.is_file():
+                      rel=Path(root.name)/p.relative_to(root)
+                      zi=ZipInfo(str(rel),date_time=(2026,11,29,0,0,0))
+                      zi.compress_type=ZIP_DEFLATED
+                      zi.external_attr=0o600 << 16
+                      z.writestr(zi,p.read_bytes())
           PY_ZIP
 
           PLAIN_SHA="$(sha256sum evidence.plain.zip | awk '{print $1}')"
@@ -172,26 +156,17 @@ jobs:
           openssl rand 16 > evidence.iv
           KEY_HEX="$(od -An -tx1 -v evidence.runtime.key | tr -d ' \n')"
           IV_HEX="$(od -An -tx1 -v evidence.iv | tr -d ' \n')"
-          openssl enc -aes-256-cbc -K "$KEY_HEX" -iv "$IV_HEX" \
-            -in evidence.plain.zip -out sealed-evidence/evidence.enc
-          openssl pkeyutl -encrypt \
-            -pubin -inkey bootstrap/public.pem \
-            -in evidence.runtime.key \
-            -out sealed-evidence/evidence.key.enc \
-            -pkeyopt rsa_padding_mode:oaep \
-            -pkeyopt rsa_oaep_md:sha256 \
-            -pkeyopt rsa_mgf1_md:sha256
-          openssl base64 -A -in sealed-evidence/evidence.key.enc \
-            > sealed-evidence/evidence.key.enc.b64
+          openssl enc -aes-256-cbc -K "$KEY_HEX" -iv "$IV_HEX" -in evidence.plain.zip -out sealed-evidence/evidence.enc
+          openssl pkeyutl -encrypt -pubin -inkey bootstrap/public.pem -in evidence.runtime.key -out sealed-evidence/evidence.key.enc \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256
+          openssl base64 -A -in sealed-evidence/evidence.key.enc > sealed-evidence/evidence.key.enc.b64
           printf '%s\n' "$IV_HEX" > sealed-evidence/evidence.iv.hex
           printf '%s\n' "$PLAIN_SHA" > sealed-evidence/evidence.plain.sha256
-          sha256sum sealed-evidence/evidence.enc | awk '{print $1}' \
-            > sealed-evidence/evidence.cipher.sha256
-          sha256sum sealed-evidence/evidence.key.enc | awk '{print $1}' \
-            > sealed-evidence/evidence.key.cipher.sha256
+          sha256sum sealed-evidence/evidence.enc | awk '{print $1}' > sealed-evidence/evidence.cipher.sha256
+          sha256sum sealed-evidence/evidence.key.enc | awk '{print $1}' > sealed-evidence/evidence.key.cipher.sha256
           {
             echo 'FORMAT=ZDB-AES-256-CBC-RSA-OAEP-SHA256-V1'
-            echo 'TARGET=Aspire CVE-2026-120006 Linux current-17 versus natural-fix E2E smoke v27'
+            echo 'TARGET=Aspire CVE-2026-120006 Linux current-17 versus natural-fix E2E smoke v27-r2'
             echo 'PROFILE=smoke-current17-net10-and-natural-fix'
             echo "RUN_ID=${{ github.run_id }}"
             echo "SOURCE_SHA=${{ github.sha }}"
@@ -204,11 +179,8 @@ jobs:
             echo 'SINK=stock Aspire Dashboard Stop/Start lifecycle commands'
           } > sealed-evidence/metadata.txt
 
-          rm -rf \
-            evidence.plain.zip evidence.runtime.key evidence.iv \
-            "$EVIDENCE" v27-receipts \
-            wrapping.key private.pem \
-            overlay.enc.b64.norm overlay.enc overlay.key.enc overlay.key overlay.zip overlay \
+          rm -rf evidence.plain.zip evidence.runtime.key evidence.iv "$EVIDENCE" v27-receipts \
+            wrapping.key private.pem overlay.enc.b64.norm overlay.enc overlay.key.enc overlay.key overlay.zip overlay \
             v13.enc.b64.norm v13.enc v13.key.enc v13.key v13.zip v13 \
             v20.enc.b64.norm v20.enc v20.key.enc v20.key v20.zip v20 \
             v21-patch.enc.b64.norm v21-patch.enc v21-patch.key.enc v21-patch.runtime.key v21-patch.zip v21-patch \
@@ -218,7 +190,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aspire-cve120006-linux-v27-smoke-${{ github.sha }}
+          name: aspire-cve120006-linux-v27-smoke-r2-${{ github.sha }}
           path: sealed-evidence
           if-no-files-found: error
           retention-days: 3
