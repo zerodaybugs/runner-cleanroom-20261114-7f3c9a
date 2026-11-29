@@ -7,6 +7,7 @@ import pathlib
 import sys
 
 EXPECTED_INPUT_RUN_SHA256 = "d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9"
+EXPECTED_OUTPUT_RUN_SHA256 = "df1b860f9bf491f1595ea5cf5279c146b019af8b5699c7e947321a0cae7f99c8"
 EXPECTED_BROWSER_SHA256 = "a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e"
 
 
@@ -105,6 +106,8 @@ run_timeout_logged 60 "$EVIDENCE/devcert-openssl-verify.log" openssl verify -CAf
     run_path.write_text(source, encoding="utf-8")
     after = run_path.read_bytes()
     after_sha = sha256(after)
+    if after_sha != EXPECTED_OUTPUT_RUN_SHA256:
+        raise SystemExit(f"unexpected Linux-port output SHA-256: {after_sha}")
 
     receipt = {
         "schema": "aspire-v27-linux-port-receipt-v1",
