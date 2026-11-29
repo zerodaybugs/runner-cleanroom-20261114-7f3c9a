@@ -1,0 +1,84 @@
+name: Audit final Aspire harness platform contracts
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v27-platform-contract-audit-20261129.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Reconstruct final harness and emit metadata-only contract inventory
+        shell: bash
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          cp scripts/aspire-v20-patch-chain-gate.sh /tmp/reconstruct-v27.sh
+          python3 - /tmp/reconstruct-v27.sh <<'PY_KEEP'
+          from pathlib import Path
+          import sys
+          path=Path(sys.argv[1])
+          source=path.read_text()
+          marker='trap cleanup EXIT\n'
+          if source.count(marker) != 1:
+              raise SystemExit(f'cleanup trap count={source.count(marker)}')
+          path.write_text(source.replace(marker, '# cleanup deferred for metadata-only audit\n', 1))
+          PY_KEEP
+          chmod 700 /tmp/reconstruct-v27.sh
+          /tmp/reconstruct-v27.sh
+
+          RUN=patched-v13/run.sh
+          BROWSER=patched-v13/browser.js
+          bash scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" v21-receipt.json >/tmp/v21.stdout
+          python3 scripts/aspire-v22-runtime-hardening.py "$RUN" v22-receipt.json >/tmp/v22.stdout
+          bash -n "$RUN"
+          node --check "$BROWSER"
+
+          python3 - "$RUN" "$BROWSER" <<'PY_AUDIT'
+          from pathlib import Path
+          import hashlib,json,sys
+          needles=[
+            'ditto','security add-trusted-cert','security delete-certificate',
+            '/Library/Keychains/System.keychain','shasum -a 256','sha256sum',
+            'stat -f','sw_vers','brew ','colima','certutil','NSS','.pki',
+            'dotnet dev-certs','DEV_CERT_PEM','DEV_CERT_PFX','DEV_CERT_PASSWORD',
+            'ASPIRE_CONTAINER_RUNTIME','DOCKER_HOST','NO_PROXY','no_proxy',
+            'curl -k','--insecure','ignoreHTTPSErrors: true','--ignore-certificate-errors',
+            'run_lane()','write_project()','build_natural_fix()',
+            'first_patched_13_6_5','current_17_0_0','natural_fix','revert_stock',
+            'GATEWAY_HTTPS_PORT','attacker-yarp-backend:local',
+            'stock Aspire Dashboard Stop/Start lifecycle commands',
+            'dashboardPortDiscoveredFromReferrer','captured_dashboard_port'
+          ]
+          result={}
+          for raw in sys.argv[1:]:
+              p=Path(raw); text=p.read_text(encoding='utf-8')
+              result[p.name]={
+                'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),
+                'bytes':len(p.read_bytes()),
+                'lines':text.count('\n')+1,
+                'counts':{needle:text.count(needle) for needle in needles},
+              }
+          print(json.dumps(result,indent=2,sort_keys=True))
+          PY_AUDIT
+
+          rm -rf \
+            wrapping.key private.pem \
+            overlay.enc.b64.norm overlay.enc overlay.key.enc overlay.key overlay.zip overlay \
+            v13.enc.b64.norm v13.enc v13.key.enc v13.key v13.zip v13 \
+            v20.enc.b64.norm v20.enc v20.key.enc v20.key v20.zip v20 \
+            v21-patch.enc.b64.norm v21-patch.enc v21-patch.key.enc v21-patch.runtime.key v21-patch.zip v21-patch \
+            patched-v11 patched-v13 v16-receipt.json v18-receipt.json v20-receipt.json \
+            v21-receipt.json v22-receipt.json
+          echo FINAL_HARNESS_PLATFORM_CONTRACT_AUDIT=PASS
