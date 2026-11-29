@@ -1,4 +1,5 @@
 name: Audit final Aspire harness platform contracts
+# r2: bounded platform lines only
 
 on:
   push:
@@ -18,7 +19,7 @@ jobs:
       - name: Checkout sealed inputs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Reconstruct final harness and emit metadata-only contract inventory
+      - name: Reconstruct final harness and emit bounded platform contracts
         shell: bash
         env:
           WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
@@ -47,7 +48,7 @@ jobs:
 
           python3 - "$RUN" "$BROWSER" <<'PY_AUDIT'
           from pathlib import Path
-          import hashlib,json,sys
+          import hashlib,json,re,sys
           needles=[
             'ditto','security add-trusted-cert','security delete-certificate',
             '/Library/Keychains/System.keychain','shasum -a 256','sha256sum',
@@ -62,14 +63,20 @@ jobs:
             'dashboardPortDiscoveredFromReferrer','captured_dashboard_port'
           ]
           result={}
+          platform=re.compile(r'(security add-trusted-cert|System\.keychain|stat -f|sw_vers|dotnet dev-certs|DEV_CERT_|ASPIRE_CONTAINER_RUNTIME|NO_PROXY|no_proxy)')
           for raw in sys.argv[1:]:
-              p=Path(raw); text=p.read_text(encoding='utf-8')
+              p=Path(raw); text=p.read_text(encoding='utf-8'); lines=text.splitlines()
               result[p.name]={
                 'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),
                 'bytes':len(p.read_bytes()),
-                'lines':text.count('\n')+1,
+                'lines':len(lines),
                 'counts':{needle:text.count(needle) for needle in needles},
               }
+              print(f'=== BOUNDED_PLATFORM_LINES {p.name} ===')
+              for number,line in enumerate(lines,1):
+                  if platform.search(line):
+                      safe=re.sub(r'([A-Za-z0-9+/]{64,}={0,2})','<LONG_DATA_REDACTED>',line)
+                      print(f'{number:05d}: {safe[:600]}')
           print(json.dumps(result,indent=2,sort_keys=True))
           PY_AUDIT
 
