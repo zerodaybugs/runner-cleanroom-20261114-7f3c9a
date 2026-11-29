@@ -1,0 +1,189 @@
+name: Validate Aspire 17 macOS AppHost with ephemeral DCP certificate
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v28-macos-dcp-ephemeral-contract-20261129.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-contract:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install exact .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.404
+          cache: false
+
+      - name: Install and verify Colima Docker runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install docker qemu colima
+          colima start --vm-type qemu --arch aarch64 --cpu 3 --memory 6 --disk 30 --runtime docker
+          colima status
+          docker version
+          docker info
+          docker run --rm alpine:3.20 /bin/sh -c 'printf COLIMA_DOCKER_RUNTIME_READY'
+
+      - name: Validate direct AppHost startup without macOS private-key export
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/aspire-v28-macos-dcp-ephemeral"
+          PROJ="$ROOT/AppHost"
+          EVIDENCE="$ROOT/evidence"
+          CERT_DIR="$ROOT/cert"
+          SYSTEM_KEYCHAIN=/Library/Keychains/System.keychain
+          PFX_PASS="$(openssl rand -hex 24)"
+          PFX="$CERT_DIR/aspire-devcert.pfx"
+          CERT_PEM="$CERT_DIR/aspire-devcert.crt"
+          mkdir -p "$PROJ/Properties" "$EVIDENCE/dcp" "$CERT_DIR"
+
+          cat > "$ROOT/global.json" <<'EOF_GLOBAL'
+          {"sdk":{"version":"10.0.404","rollForward":"disable","allowPrerelease":false}}
+          EOF_GLOBAL
+          cat > "$PROJ/AppHost.csproj" <<'EOF_PROJECT'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+              <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.0" />
+            </ItemGroup>
+          </Project>
+          EOF_PROJECT
+          cat > "$PROJ/AppHost.cs" <<'EOF_CS'
+          var builder = DistributedApplication.CreateBuilder(args);
+          builder.Configuration["ASPIRE_ENABLE_CONTAINER_TUNNEL"] = "false";
+          builder.AddExecutable("victim", "/bin/sh", ".")
+              .WithArgs("-c", "exec /bin/sleep 600");
+          builder.Build().Run();
+          EOF_CS
+          cat > "$PROJ/appsettings.json" <<'EOF_JSON'
+          {"Logging":{"LogLevel":{"Default":"Debug","Microsoft.AspNetCore":"Information","Aspire.Hosting.Dcp":"Trace"}}}
+          EOF_JSON
+
+          dotnet --info > "$EVIDENCE/dotnet-info.txt"
+          docker version > "$EVIDENCE/docker-version.txt" 2>&1
+          docker info > "$EVIDENCE/docker-info.txt" 2>&1
+          colima status > "$EVIDENCE/colima-status.txt" 2>&1
+          (cd "$PROJ" && dotnet restore -v:minimal && dotnet build --no-restore -v:minimal) | tee "$EVIDENCE/build.log"
+          APPHOST_DLL="$PROJ/bin/Debug/net10.0/AppHost.dll"
+          test -f "$APPHOST_DLL"
+          shasum -a 256 "$APPHOST_DLL" > "$EVIDENCE/apphost-dll.sha256"
+          grep -EHin 'AssemblyMetadata|DcpCliPath|DcpExtensionsPath|aspiredashboardpath|aspireterminalhostpath' \
+            "$PROJ/obj/Debug/net10.0/AppHost.AssemblyInfo.cs" > "$EVIDENCE/assembly-metadata.txt"
+
+          python3 - <<'PY_CLEAN'
+          import subprocess
+          subprocess.run(['dotnet','dev-certs','https','--clean'],check=True,timeout=45)
+          PY_CLEAN
+          python3 - "$PFX" "$PFX_PASS" <<'PY_EXPORT'
+          import subprocess,sys
+          subprocess.run(['dotnet','dev-certs','https','-ep',sys.argv[1],'-p',sys.argv[2]],check=True,timeout=60)
+          PY_EXPORT
+          openssl pkcs12 -in "$PFX" -passin "pass:$PFX_PASS" -clcerts -nokeys -out "$CERT_PEM"
+          test -s "$CERT_PEM"
+          CERT_SHA1="$(openssl x509 -in "$CERT_PEM" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
+          sudo -n security add-trusted-cert -d -r trustRoot -k "$SYSTEM_KEYCHAIN" "$CERT_PEM"
+          security verify-cert -c "$CERT_PEM" -p ssl > "$EVIDENCE/security-verify.txt" 2>&1
+
+          TOKEN="$(openssl rand -hex 16)"
+          cleanup() {
+            [[ -z "${APPHOST_PID:-}" ]] || kill "$APPHOST_PID" 2>/dev/null || true
+            pkill -f "$PROJ" 2>/dev/null || true
+            pkill -f 'dcp start-apiserver' 2>/dev/null || true
+            pkill -f 'dcp run-controllers' 2>/dev/null || true
+            pkill -f '/Aspire.Dashboard$' 2>/dev/null || true
+            pkill -f '/bin/sleep 600' 2>/dev/null || true
+            sudo -n security delete-certificate -Z "$CERT_SHA1" "$SYSTEM_KEYCHAIN" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          (
+            cd "$PROJ"
+            env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy \
+              ASPNETCORE_ENVIRONMENT=Development \
+              DOTNET_ENVIRONMENT=Development \
+              ASPIRE_CONTAINER_RUNTIME=docker \
+              ASPIRE_VERSION_CHECK_DISABLED=true \
+              ASPIRE_DCP_USE_DEVELOPER_CERTIFICATE=false \
+              NO_PROXY='localhost,127.0.0.1,::1,host.docker.internal' \
+              no_proxy='localhost,127.0.0.1,::1,host.docker.internal' \
+              ASPNETCORE_URLS='https://localhost:19821;http://localhost:19822' \
+              ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL='https://localhost:19823' \
+              ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL='https://localhost:19824' \
+              ASPIRE_DASHBOARD_FRONTEND_BROWSERTOKEN="$TOKEN" \
+              ASPNETCORE_Kestrel__Certificates__Default__Path="$PFX" \
+              ASPNETCORE_Kestrel__Certificates__Default__Password="$PFX_PASS" \
+              DCP_DIAGNOSTICS_LOG_FOLDER="$EVIDENCE/dcp" \
+              DCP_DIAGNOSTICS_LOG_LEVEL=debug \
+              DCP_PRESERVE_EXECUTABLE_LOGS=true \
+              dotnet "$APPHOST_DLL" > "$EVIDENCE/apphost.log" 2>&1
+          ) &
+          APPHOST_PID=$!
+
+          READY=0; LOGIN_CODE=000; HOME_CODE=000
+          DASHBOARD_PROCESS=0; DCP_API_PROCESS=0; DCP_CONTROLLER_PROCESS=0; VICTIM_PROCESS=0
+          for i in $(seq 1 180); do
+            kill -0 "$APPHOST_PID" 2>/dev/null || break
+            pgrep -f '/Aspire.Dashboard$' >/dev/null 2>&1 && DASHBOARD_PROCESS=1 || true
+            pgrep -f 'dcp start-apiserver' >/dev/null 2>&1 && DCP_API_PROCESS=1 || true
+            pgrep -f 'dcp run-controllers' >/dev/null 2>&1 && DCP_CONTROLLER_PROCESS=1 || true
+            pgrep -f '/bin/sleep 600' >/dev/null 2>&1 && VICTIM_PROCESS=1 || true
+            LOGIN_CODE="$(curl --cacert "$CERT_PEM" -sS --connect-timeout 1 --max-time 4 \
+              -D "$EVIDENCE/login.headers" -o "$EVIDENCE/login.body" -c "$EVIDENCE/cookies.txt" \
+              -w '%{http_code}' "https://localhost:19821/login?t=$TOKEN" 2> "$EVIDENCE/login.stderr" || true)"
+            if [[ "$LOGIN_CODE" =~ ^(200|30[1278])$ ]]; then
+              HOME_CODE="$(curl --cacert "$CERT_PEM" -sS --connect-timeout 1 --max-time 4 \
+                -D "$EVIDENCE/home.headers" -o "$EVIDENCE/home.body" -b "$EVIDENCE/cookies.txt" \
+                -w '%{http_code}' 'https://localhost:19821/' 2> "$EVIDENCE/home.stderr" || true)"
+              if [[ "$HOME_CODE" = 200 && "$DASHBOARD_PROCESS" = 1 && "$DCP_API_PROCESS" = 1 && "$DCP_CONTROLLER_PROCESS" = 1 && "$VICTIM_PROCESS" = 1 ]]; then
+                READY=1; break
+              fi
+            fi
+            sleep 1
+          done
+
+          printf 'READY=%s\nLOGIN_CODE=%s\nHOME_CODE=%s\nAPPHOST_ALIVE=%s\nDASHBOARD_PROCESS=%s\nDCP_API_PROCESS=%s\nDCP_CONTROLLER_PROCESS=%s\nVICTIM_PROCESS=%s\n' \
+            "$READY" "$LOGIN_CODE" "$HOME_CODE" "$(kill -0 "$APPHOST_PID" 2>/dev/null && echo 1 || echo 0)" \
+            "$DASHBOARD_PROCESS" "$DCP_API_PROCESS" "$DCP_CONTROLLER_PROCESS" "$VICTIM_PROCESS" > "$EVIDENCE/status.txt"
+          ps -axo pid,ppid,stat,etime,command > "$EVIDENCE/ps.txt" || true
+          lsof -nP -iTCP -sTCP:LISTEN > "$EVIDENCE/lsof-listen.txt" 2>&1 || true
+          pgrep -afil 'dcp|Aspire.Dashboard|AppHost|aspire-managed|victim|sleep 600' > "$EVIDENCE/pgrep.txt" 2>&1 || true
+          find "$EVIDENCE/dcp" -maxdepth 7 -type f -print > "$EVIDENCE/dcp-files.txt" || true
+          docker ps -a --no-trunc > "$EVIDENCE/docker-ps-a.txt" 2>&1 || true
+
+          cat "$EVIDENCE/status.txt"
+          grep -Ei 'error|exception|fail|dashboard|dcp|listening|started|path|missing|required|certificate|endpoint|runtime' "$EVIDENCE/apphost.log" | tail -700 || true
+          cat "$EVIDENCE/pgrep.txt" || true
+          cat "$EVIDENCE/lsof-listen.txt" || true
+          cat "$EVIDENCE/docker-ps-a.txt" || true
+
+          test "$READY" = 1
+          grep -Eqi '^set-cookie:' "$EVIDENCE/login.headers"
+          echo ASPIRE_V28_MACOS_EPHEMERAL_DCP_CONTRACT=PASS
+
+      - name: Upload bounded diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aspire-v28-macos-ephemeral-dcp-contract
+          path: ${{ runner.temp }}/aspire-v28-macos-dcp-ephemeral/evidence
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
