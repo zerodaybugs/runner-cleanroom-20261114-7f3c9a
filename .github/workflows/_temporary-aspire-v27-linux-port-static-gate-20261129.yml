@@ -1,0 +1,86 @@
+name: Validate bounded Linux port of final Aspire harness
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-aspire-v27-linux-port-static-gate-20261129.yml'
+      - 'scripts/aspire-v27-linux-port.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Reconstruct, port, and validate final harness
+        shell: bash
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/aspire-v27-linux-port.py
+          cp scripts/aspire-v20-patch-chain-gate.sh /tmp/reconstruct-v27-linux.sh
+          python3 - /tmp/reconstruct-v27-linux.sh <<'PY_KEEP'
+          from pathlib import Path
+          import sys
+          path=Path(sys.argv[1])
+          source=path.read_text()
+          marker='trap cleanup EXIT\n'
+          if source.count(marker) != 1:
+              raise SystemExit(f'cleanup trap count={source.count(marker)}')
+          path.write_text(source.replace(marker, '# cleanup deferred for Linux port gate\n', 1))
+          PY_KEEP
+          chmod 700 /tmp/reconstruct-v27-linux.sh
+          /tmp/reconstruct-v27-linux.sh
+
+          RUN=patched-v13/run.sh
+          BROWSER=patched-v13/browser.js
+          bash scripts/aspire-v21-apply.sh "$RUN" "$BROWSER" v21-receipt.json >/tmp/v21.stdout
+          python3 scripts/aspire-v22-runtime-hardening.py "$RUN" v22-receipt.json >/tmp/v22.stdout
+          test "$(sha256sum "$RUN" | awk '{print $1}')" = d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9
+          test "$(sha256sum "$BROWSER" | awk '{print $1}')" = a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e
+
+          python3 scripts/aspire-v27-linux-port.py "$RUN" "$BROWSER" v27-linux-receipt.json
+          bash -n "$RUN"
+          node --check "$BROWSER"
+          python3 -m json.tool v27-linux-receipt.json >/dev/null
+
+          python3 - "$RUN" "$BROWSER" v27-linux-receipt.json <<'PY_GATE'
+          from pathlib import Path
+          import hashlib,json,sys
+          run,browser,receipt=map(Path,sys.argv[1:])
+          r=json.load(open(receipt))
+          assert r['inputRunSha256']=='d9d6e8fc6408a5d905f0deec63f026c6b3851db958fc2a9c5a9c2d970b404fc9'
+          assert r['browserSha256']=='a5553a24a95f9bd1b4f340e5acdcd6ee8d63588d875700ce0024ed659005351e'
+          assert r['outputRunSha256']==hashlib.sha256(run.read_bytes()).hexdigest()
+          assert hashlib.sha256(browser.read_bytes()).hexdigest()==r['browserSha256']
+          text=run.read_text()
+          for marker in ['sw_vers','System.keychain','security add-trusted-cert','stat -f','curl -k','--ignore-certificate-errors','ignoreHTTPSErrors: true']:
+              assert marker not in text, marker
+          for marker in ['certutil -A -d "sql:$NSS_DB"','curl --cacert "$DEV_CERT_PEM"','matrix_profile="${ZDB_MATRIX_PROFILE:-full}"']:
+              assert marker in text, marker
+          print(json.dumps({
+            'outputRunSha256':r['outputRunSha256'],
+            'browserSha256':r['browserSha256'],
+            'schema':r['schema'],
+            'browserBypass':r['certificateTrust']['browserBypass'],
+          },sort_keys=True))
+          PY_GATE
+          echo ASPIRE_V27_LINUX_PORT_STATIC_GATE=PASS
+
+      - name: Upload metadata-only port receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aspire-v27-linux-port-receipt
+          path: v27-linux-receipt.json
+          if-no-files-found: warn
+          retention-days: 3
+          compression-level: 6
