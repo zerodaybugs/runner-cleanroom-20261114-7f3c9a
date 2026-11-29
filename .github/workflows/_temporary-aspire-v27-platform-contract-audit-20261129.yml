@@ -1,5 +1,5 @@
 name: Audit final Aspire harness platform contracts
-# r2: bounded platform lines only
+# r3: bounded platform and lane-profile contracts
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       - name: Checkout sealed inputs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      - name: Reconstruct final harness and emit bounded platform contracts
+      - name: Reconstruct final harness and emit bounded contracts
         shell: bash
         env:
           WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
@@ -58,12 +58,13 @@ jobs:
             'curl -k','--insecure','ignoreHTTPSErrors: true','--ignore-certificate-errors',
             'run_lane()','write_project()','build_natural_fix()',
             'first_patched_13_6_5','current_17_0_0','natural_fix','revert_stock',
+            'ZDB_MATRIX_PROFILE','PROFILE','smoke','full','matrix_rc',
             'GATEWAY_HTTPS_PORT','attacker-yarp-backend:local',
             'stock Aspire Dashboard Stop/Start lifecycle commands',
             'dashboardPortDiscoveredFromReferrer','captured_dashboard_port'
           ]
           result={}
-          platform=re.compile(r'(security add-trusted-cert|System\.keychain|stat -f|sw_vers|dotnet dev-certs|DEV_CERT_|ASPIRE_CONTAINER_RUNTIME|NO_PROXY|no_proxy)')
+          bounded=re.compile(r'(security add-trusted-cert|System\.keychain|stat -f|sw_vers|dotnet dev-certs|DEV_CERT_|ASPIRE_CONTAINER_RUNTIME|NO_PROXY|no_proxy|ZDB_MATRIX_PROFILE|PROFILE|run_lane .*first_patched|run_lane .*current_17|run_lane .*natural_fix|run_lane .*revert_stock)')
           for raw in sys.argv[1:]:
               p=Path(raw); text=p.read_text(encoding='utf-8'); lines=text.splitlines()
               result[p.name]={
@@ -72,9 +73,9 @@ jobs:
                 'lines':len(lines),
                 'counts':{needle:text.count(needle) for needle in needles},
               }
-              print(f'=== BOUNDED_PLATFORM_LINES {p.name} ===')
+              print(f'=== BOUNDED_CONTRACT_LINES {p.name} ===')
               for number,line in enumerate(lines,1):
-                  if platform.search(line):
+                  if bounded.search(line):
                       safe=re.sub(r'([A-Za-z0-9+/]{64,}={0,2})','<LONG_DATA_REDACTED>',line)
                       print(f'{number:05d}: {safe[:600]}')
           print(json.dumps(result,indent=2,sort_keys=True))
