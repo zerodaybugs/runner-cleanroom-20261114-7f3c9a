@@ -11,36 +11,57 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Token and UAC receipt
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP 'token-probe'
+          $out = Join-Path $env:RUNNER_TEMP 'token-probe-v2'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           "capturedAtUtc=$([DateTime]::UtcNow.ToString('o'))" | Set-Content "$out\summary.txt"
           "runnerImage=$env:ImageOS" | Add-Content "$out\summary.txt"
           "user=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Add-Content "$out\summary.txt"
           "isAdmin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Add-Content "$out\summary.txt"
-          whoami /all | Out-File -Encoding utf8 "$out\whoami.txt"
+          whoami /all | Out-File -Encoding utf8 "$out\whoami-current.txt"
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' |
             Select-Object EnableLUA, ConsentPromptBehaviorAdmin, ConsentPromptBehaviorUser, PromptOnSecureDesktop, FilterAdministratorToken |
             ConvertTo-Json | Set-Content "$out\uac-policy.json"
-          $target = Join-Path $out 'runas.txt'
+
+          $target = Join-Path $out 'current-runas.txt'
+          $args = "-NoProfile -Command `"whoami /all | Out-File -Encoding utf8 '$target'`""
+          $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $args -PassThru -Wait
+          "currentRunasExit=$($p.ExitCode)" | Add-Content "$out\summary.txt"
+
+          choco install sysinternals -y --no-progress | Out-File -Encoding utf8 "$out\choco.txt"
+          $psexec = (Get-Command psexec.exe -ErrorAction Stop).Source
+          $limitedScript = Join-Path $out 'limited-probe.ps1'
+          @'
+          $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:RUNNER_TEMP 'token-probe-v2'
+          whoami /all | Out-File -Encoding utf8 "$out\whoami-limited.txt"
+          "limitedUser=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Set-Content "$out\limited-summary.txt"
+          "limitedIsAdmin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Add-Content "$out\limited-summary.txt"
+          $target = Join-Path $out 'limited-runas.txt'
           $args = "-NoProfile -Command `"whoami /all | Out-File -Encoding utf8 '$target'`""
           try {
             $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $args -PassThru -Wait
-            "runasExit=$($p.ExitCode)" | Add-Content "$out\summary.txt"
+            "limitedRunasExit=$($p.ExitCode)" | Add-Content "$out\limited-summary.txt"
           } catch {
-            "runasError=$($_.Exception.GetType().FullName):$($_.Exception.Message)" | Add-Content "$out\summary.txt"
+            "limitedRunasError=$($_.Exception.GetType().FullName):$($_.Exception.Message)" | Add-Content "$out\limited-summary.txt"
           }
+          '@ | Set-Content -Encoding utf8 $limitedScript
+
+          & $psexec -accepteula -nobanner -l -w $PWD powershell.exe -NoProfile -ExecutionPolicy Bypass -File $limitedScript 2>&1 |
+            Out-File -Encoding utf8 "$out\psexec-console.txt"
+
+          if (Test-Path "$out\limited-summary.txt") { Get-Content "$out\limited-summary.txt" | Add-Content "$out\summary.txt" }
           Get-Content "$out\summary.txt"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-token-probe-20261130
-          path: ${{ runner.temp }}/token-probe
+          name: windows-token-probe-v2-20261130
+          path: ${{ runner.temp }}/token-probe-v2
           if-no-files-found: error
           retention-days: 3
