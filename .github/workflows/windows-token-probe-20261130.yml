@@ -1,0 +1,46 @@
+name: windows-token-probe-20261130
+
+on:
+  push:
+    branches:
+      - probe/windows-token-20261130
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Token and UAC receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'token-probe'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          "capturedAtUtc=$([DateTime]::UtcNow.ToString('o'))" | Set-Content "$out\summary.txt"
+          "runnerImage=$env:ImageOS" | Add-Content "$out\summary.txt"
+          "user=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Add-Content "$out\summary.txt"
+          "isAdmin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Add-Content "$out\summary.txt"
+          whoami /all | Out-File -Encoding utf8 "$out\whoami.txt"
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' |
+            Select-Object EnableLUA, ConsentPromptBehaviorAdmin, ConsentPromptBehaviorUser, PromptOnSecureDesktop, FilterAdministratorToken |
+            ConvertTo-Json | Set-Content "$out\uac-policy.json"
+          $target = Join-Path $out 'runas.txt'
+          $args = "-NoProfile -Command `"whoami /all | Out-File -Encoding utf8 '$target'`""
+          try {
+            $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $args -PassThru -Wait
+            "runasExit=$($p.ExitCode)" | Add-Content "$out\summary.txt"
+          } catch {
+            "runasError=$($_.Exception.GetType().FullName):$($_.Exception.Message)" | Add-Content "$out\summary.txt"
+          }
+          Get-Content "$out\summary.txt"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-token-probe-20261130
+          path: ${{ runner.temp }}/token-probe
+          if-no-files-found: error
+          retention-days: 3
