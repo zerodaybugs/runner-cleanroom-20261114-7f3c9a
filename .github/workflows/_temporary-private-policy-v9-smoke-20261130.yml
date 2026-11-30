@@ -1,0 +1,42 @@
+name: Private Windows Policy Smoke v9
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/_temporary-private-policy-v9-smoke-20261130.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install exact SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.404'
+          cache: false
+
+      - name: Execute sealed validation
+        shell: pwsh
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          ./scripts/run-private-windows-policy.ps1 -PolicyVersion v9 -SdkVersion 10.0.404 -RepeatId 1
+
+      - name: Upload sealed evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: private-policy-v9-10.0.404-r1
+          path: sealed-private-evidence
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 9
