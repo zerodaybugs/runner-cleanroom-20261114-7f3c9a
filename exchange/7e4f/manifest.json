@@ -1,0 +1,10 @@
+{
+  "schema": "generic-windows-wcf-uac-v1",
+  "aad": "generic-windows-wcf-uac-v1",
+  "encryptedKeyB64": "AwcEzmnKbrQXnaG9x0rjWy805Dyr6V52ONGRxAnc6PKX7mW7fM7uCOSdCQ2ib8iVga51p43w4xm+jqEy2daRZLx7GZw7+IF+ZC62bNwONZFi49KCo+s/HUDC2S+rrI28acstBZm+uJ6bByFMU1tY7DNPLCbRJY98vxNr9gBpNqihlpJ105i/OGWHcgoaxakHNd+wo4dbt4llZVeQZ8bWi+aD8TI4CRIrpiM2l37ubbKXZZeEwAZR/1egmTZxqxyhk+hdHhVVgSUjQ7mTfCYEpJMdu94q2T507Fqn3arQ+fO9nCcGYkqWGEbAQdm9+44RMUrDJOw4NhdPvblGCsvZhOMsfM15yqpltrUOCZfU43INbbPi2wfF7Ki7LyPDf9HMq0QmmfazF+NI+78ZzCrvkA8NJYESj9eOeCYgxNW5prxEwh+bFL67/P6U0g3Q12JAC/Cb/mRMQ22yOQ7ZUX8a6QmFY40RGnVmo8RxAMZCEgWjMniOYAE0OxOiMhSjoFyn",
+  "nonceHex": "5a89c3b3570020ddaf670b0d",
+  "tagHex": "b812f825dd2e4cd5fae505508d41fe65",
+  "plainSha256": "fdd09103fc292179142a70ba81a9625c55a166d6c1a527b2667c6ecac28d263b",
+  "cipherSha256": "8f43364a943f8f918d416599c03fcf756429c1818986d9c06535ac3847abf0e0",
+  "parts": 8
+}
