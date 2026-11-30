@@ -17,8 +17,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP 'token-probe-v2'
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $publicRoot = 'C:\Users\Public\zdb-token-probe-v3'
+          Remove-Item -LiteralPath $publicRoot -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $publicRoot | Out-Null
+          $out = $publicRoot
           "capturedAtUtc=$([DateTime]::UtcNow.ToString('o'))" | Set-Content "$out\summary.txt"
           "runnerImage=$env:ImageOS" | Add-Content "$out\summary.txt"
           "user=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Add-Content "$out\summary.txt"
@@ -37,22 +39,22 @@ jobs:
           $psexec = (Get-Command psexec.exe -ErrorAction Stop).Source
           $limitedScript = Join-Path $out 'limited-probe.ps1'
           @'
+          param([Parameter(Mandatory=$true)][string]$OutDir)
           $ErrorActionPreference = 'Continue'
-          $out = Join-Path $env:RUNNER_TEMP 'token-probe-v2'
-          whoami /all | Out-File -Encoding utf8 "$out\whoami-limited.txt"
-          "limitedUser=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Set-Content "$out\limited-summary.txt"
-          "limitedIsAdmin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Add-Content "$out\limited-summary.txt"
-          $target = Join-Path $out 'limited-runas.txt'
+          whoami /all | Out-File -Encoding utf8 (Join-Path $OutDir 'whoami-limited.txt')
+          "limitedUser=$([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Set-Content (Join-Path $OutDir 'limited-summary.txt')
+          "limitedIsAdmin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))" | Add-Content (Join-Path $OutDir 'limited-summary.txt')
+          $target = Join-Path $OutDir 'limited-runas.txt'
           $args = "-NoProfile -Command `"whoami /all | Out-File -Encoding utf8 '$target'`""
           try {
             $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $args -PassThru -Wait
-            "limitedRunasExit=$($p.ExitCode)" | Add-Content "$out\limited-summary.txt"
+            "limitedRunasExit=$($p.ExitCode)" | Add-Content (Join-Path $OutDir 'limited-summary.txt')
           } catch {
-            "limitedRunasError=$($_.Exception.GetType().FullName):$($_.Exception.Message)" | Add-Content "$out\limited-summary.txt"
+            "limitedRunasError=$($_.Exception.GetType().FullName):$($_.Exception.Message)" | Add-Content (Join-Path $OutDir 'limited-summary.txt')
           }
           '@ | Set-Content -Encoding utf8 $limitedScript
 
-          & $psexec -accepteula -nobanner -l -w $PWD powershell.exe -NoProfile -ExecutionPolicy Bypass -File $limitedScript 2>&1 |
+          & $psexec -accepteula -nobanner -l -w $PWD powershell.exe -NoProfile -ExecutionPolicy Bypass -File $limitedScript -OutDir $out 2>&1 |
             Out-File -Encoding utf8 "$out\psexec-console.txt"
 
           if (Test-Path "$out\limited-summary.txt") { Get-Content "$out\limited-summary.txt" | Add-Content "$out\summary.txt" }
@@ -61,7 +63,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-token-probe-v2-20261130
-          path: ${{ runner.temp }}/token-probe-v2
+          name: windows-token-probe-v3-20261130
+          path: C:\Users\Public\zdb-token-probe-v3
           if-no-files-found: error
           retention-days: 3
