@@ -31,8 +31,8 @@ jobs:
         env:
           WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
         run: |
-          # Attempt 2: sealed hash gate plus generic parser normalization.
-          ./scripts/run-opaque-workload-broker-20261204.ps1
+          # Attempt 3: sealed hash gate plus both exact PowerShell delimiter normalizations.
+          ./scripts/run-opaque-workload-broker-20261204-v3.ps1
 
       - name: Upload encrypted receipt
         if: always()
