@@ -1,0 +1,68 @@
+name: Encrypted .NET workload broker authority-delta matrix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/encrypted-workload-broker-v1.yml
+      - scripts/run-encrypted-workload-broker.ps1
+      - sealed/workload-broker-v1.*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.sdk }} / ${{ matrix.os }} / repeat-${{ matrix.repeat }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: '10.0.404'
+            os: windows-2022
+            repeat: '1'
+          - sdk: '10.0.404'
+            os: windows-2025
+            repeat: '2'
+          - sdk: '11.0.100'
+            os: windows-2022
+            repeat: '1'
+          - sdk: '11.0.100'
+            os: windows-2025
+            repeat: '2'
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+
+    steps:
+      - name: Checkout sealed validation bundle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install exact SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+          check-latest: false
+
+      - name: Execute sealed authority-delta validation
+        shell: pwsh
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          ./scripts/run-encrypted-workload-broker.ps1 -SdkVersion '${{ matrix.sdk }}' -RepeatId '${{ matrix.repeat }}'
+
+      - name: Upload sealed evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: workload-broker-v1-${{ matrix.sdk }}-${{ matrix.os }}-r${{ matrix.repeat }}
+          path: sealed-private-evidence
+          if-no-files-found: error
+          retention-days: 1
