@@ -1,0 +1,43 @@
+name: Opaque Path Alias Validation 20261204
+
+on:
+  push:
+    branches:
+      - research/opaque-path-alias-20261204
+    paths:
+      - .github/workflows/opaque-path-alias-20261204.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Checkout sealed runner
+        uses: actions/checkout@v4
+
+      - name: Install exact SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.404
+            11.0.100
+
+      - name: Execute sealed exact-release validation
+        shell: pwsh
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+        run: |
+          ./scripts/run-opaque-path-alias-20261204.ps1
+
+      - name: Upload encrypted receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opaque-path-alias-result
+          path: ${{ runner.temp }}/opaque-path-alias-20261204/sealed-result
+          if-no-files-found: error
+          retention-days: 3
