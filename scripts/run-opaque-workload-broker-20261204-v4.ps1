@@ -5,8 +5,8 @@ $source = Get-Content -LiteralPath $baseRunner -Raw
 $needle = '    $payloadText = $payloadText.Replace(''$LASTEXITCODE:'', ''${LASTEXITCODE}:'')'
 $insert = @'
     $payloadText = $payloadText.Replace('$Name:', '${Name}:')
-    $payloadText = $payloadText.Replace(''net10.0'', ''net10.0-windows'')
-    $payloadText = $payloadText.Replace(''net11.0'', ''net11.0-windows'')
+    $payloadText = $payloadText.Replace("'net10.0'", "'net10.0-windows'")
+    $payloadText = $payloadText.Replace("'net11.0'", "'net11.0-windows'")
 '@
 if (-not $source.Contains($needle)) {
     throw 'Expected normalization anchor not found in sealed runner.'
