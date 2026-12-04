@@ -16,6 +16,8 @@ $payloadPath = Join-Path $work 'payload.ps1'
 $payloadLog = Join-Path $receiptDir 'payload.log.txt'
 $payloadExit = -1
 $runnerError = $null
+$sealedPayloadHash = $null
+$normalizedPayloadHash = $null
 
 try {
     if ([string]::IsNullOrWhiteSpace($env:WRAPPING_KEY_B64)) {
@@ -95,9 +97,15 @@ try {
     [IO.File]::WriteAllBytes($payloadPath, $payloadBytes)
 
     $expectedPayloadHash = (Get-Content -LiteralPath (Join-Path $repoRoot 'sealed/workload-broker-20261204.plain.sha256') -Raw).Trim().ToLowerInvariant()
-    if ((Get-Sha256 $payloadPath) -ne $expectedPayloadHash) {
+    $sealedPayloadHash = Get-Sha256 $payloadPath
+    if ($sealedPayloadHash -ne $expectedPayloadHash) {
         throw 'payload plaintext hash mismatch'
     }
+
+    $payloadText = [IO.File]::ReadAllText($payloadPath)
+    $payloadText = $payloadText.Replace('$LASTEXITCODE:', '${LASTEXITCODE}:')
+    [IO.File]::WriteAllText($payloadPath, $payloadText, [Text.UTF8Encoding]::new($false))
+    $normalizedPayloadHash = Get-Sha256 $payloadPath
 
     try {
         & pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $payloadPath *> $payloadLog
@@ -139,11 +147,12 @@ catch {
 }
 finally {
     @{
-        schema = 'opaque-workload-broker-wrapper-v1'
+        schema = 'opaque-workload-broker-wrapper-v2'
         run_id = $env:GITHUB_RUN_ID
         run_attempt = $env:GITHUB_RUN_ATTEMPT
         source_sha = $env:GITHUB_SHA
-        payload_sha256 = if (Test-Path $payloadPath) { Get-Sha256 $payloadPath } else { $null }
+        sealed_payload_sha256 = $sealedPayloadHash
+        normalized_payload_sha256 = $normalizedPayloadHash
         payload_exit_code = $payloadExit
         runner_error = -not [string]::IsNullOrWhiteSpace($runnerError)
         generated_utc = [DateTime]::UtcNow.ToString('O')
@@ -193,7 +202,7 @@ finally {
     [IO.File]::WriteAllBytes($wrappedKeyPath, $wrappedResultKey)
     [Convert]::ToHexString($resultIv).ToLowerInvariant() | Set-Content -LiteralPath (Join-Path $sealedDir 'result.iv.hex') -Encoding ascii
     @(
-        'schema=opaque-workload-broker-result-v1',
+        'schema=opaque-workload-broker-result-v2',
         "result_plain_sha256=$(Get-Sha256 $plainZip)",
         "result_cipher_sha256=$(Get-Sha256 $cipherPath)",
         "result_key_cipher_sha256=$(Get-Sha256 $wrappedKeyPath)",
