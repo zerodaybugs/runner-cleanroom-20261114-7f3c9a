@@ -51,6 +51,16 @@ jobs:
           dotnet-version: ${{ matrix.sdk }}
           check-latest: false
 
+      - name: Reassemble sealed payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parts = @(Get-ChildItem -LiteralPath 'sealed' -Filter 'workload-broker-v1.enc.b64.part-*' | Sort-Object Name)
+          if ($parts.Count -ne 8) { throw "Expected 8 ciphertext parts, found $($parts.Count)" }
+          $joined = [string]::Concat(@($parts | ForEach-Object { ([IO.File]::ReadAllText($_.FullName)).Trim() }))
+          if ($joined.Length -ne 13612) { throw "Ciphertext reassembly length $($joined.Length), expected 13612" }
+          [IO.File]::WriteAllText('sealed/workload-broker-v1.enc.b64', $joined + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+
       - name: Execute sealed authority-delta validation
         shell: pwsh
         env:
