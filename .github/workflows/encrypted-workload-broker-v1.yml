@@ -55,10 +55,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $parts = @(Get-ChildItem -LiteralPath 'sealed' -Filter 'workload-broker-v1.enc.b64.v4-part-*' | Sort-Object Name)
+          $parts = @(Get-ChildItem -LiteralPath 'sealed' -Filter 'workload-broker-v1.enc.b64.v5-part-*' | Sort-Object Name)
           if ($parts.Count -ne 4) { throw "Expected 4 ciphertext parts, found $($parts.Count)" }
           $joined = [string]::Concat(@($parts | ForEach-Object { ([IO.File]::ReadAllText($_.FullName)).Trim() }))
-          if ($joined.Length -ne 13656) { throw "Ciphertext reassembly length $($joined.Length), expected 13656" }
+          if ($joined.Length -ne 13804) { throw "Ciphertext reassembly length $($joined.Length), expected 13804" }
           [IO.File]::WriteAllText('sealed/workload-broker-v1.enc.b64', $joined + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 
       - name: Execute sealed authority-delta validation
