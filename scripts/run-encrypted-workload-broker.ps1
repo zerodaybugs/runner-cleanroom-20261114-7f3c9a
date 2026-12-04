@@ -102,7 +102,18 @@ finally {
         }
 
         Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-        Compress-Archive -Path $evidenceDirs.FullName -DestinationPath $zipPath -Force
+        $zipStage = Join-Path $env:RUNNER_TEMP ("workload-broker-v1-stage-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
+        foreach ($dir in $evidenceDirs) {
+            $target = Join-Path $zipStage $dir.Name
+            Copy-Item -LiteralPath $dir.FullName -Destination $target -Recurse -Force
+        }
+        [IO.Compression.ZipFile]::CreateFromDirectory(
+            $zipStage,
+            $zipPath,
+            [IO.Compression.CompressionLevel]::Optimal,
+            $false)
+        if (-not (Test-Path -LiteralPath $zipPath)) { throw 'evidence zip was not created' }
         $plainHash = Get-Sha256 $zipPath
         $evidenceIv = [Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
         $plain = [IO.File]::ReadAllBytes($zipPath)
@@ -137,6 +148,7 @@ finally {
         ) | Set-Content -LiteralPath (Join-Path $sealedDir 'metadata.txt') -Encoding ascii
 
         Remove-Item -LiteralPath $zipPath,$payloadPath,$payloadGzipPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $zipStage -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($dir in $evidenceDirs) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
