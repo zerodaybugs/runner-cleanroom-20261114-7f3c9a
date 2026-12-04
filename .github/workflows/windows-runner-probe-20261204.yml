@@ -1,0 +1,35 @@
+name: Windows hosted-runner allocation probe
+
+on:
+  push:
+    branches:
+      - infra/windows-runner-probe-20261204
+    paths:
+      - .github/workflows/windows-runner-probe-20261204.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Record allocation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [pscustomobject]@{
+            utc = [DateTime]::UtcNow.ToString('O')
+            runner = $env:RUNNER_NAME
+            os = [Environment]::OSVersion.VersionString
+            image = $env:ImageOS
+          } | ConvertTo-Json | Tee-Object -FilePath runner-allocation.json
+      - name: Upload receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-runner-allocation-receipt
+          path: runner-allocation.json
+          if-no-files-found: error
+          retention-days: 1
