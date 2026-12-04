@@ -55,8 +55,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $parts = @(Get-ChildItem -LiteralPath 'sealed' -Filter 'workload-broker-v1.enc.b64.v5-part-*' | Sort-Object Name)
-          if ($parts.Count -ne 4) { throw "Expected 4 ciphertext parts, found $($parts.Count)" }
+          $parts = @(Get-ChildItem -LiteralPath 'sealed' -Filter 'workload-broker-v1.enc.b64.v6-part-*' | Sort-Object Name)
+          if ($parts.Count -ne 19) { throw "Expected 19 ciphertext parts, found $($parts.Count)" }
           $joined = [string]::Concat(@($parts | ForEach-Object { ([IO.File]::ReadAllText($_.FullName)).Trim() }))
           if ($joined.Length -ne 13804) { throw "Ciphertext reassembly length $($joined.Length), expected 13804" }
           [IO.File]::WriteAllText('sealed/workload-broker-v1.enc.b64', $joined + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
