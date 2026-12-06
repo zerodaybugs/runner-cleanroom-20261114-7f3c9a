@@ -1,0 +1,58 @@
+name: temporary-blazor-opaque-iis-log-ingress-v2-20261206
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-blazor-opaque-iis-log-ingress-v2-20261206.yml'
+      - '.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact .NET 11 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.100'
+
+      - name: Enable IIS and install exact hosting bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $features = @(
+            'IIS-WebServerRole','IIS-WebServer','IIS-CommonHttpFeatures','IIS-StaticContent',
+            'IIS-DefaultDocument','IIS-HttpErrors','IIS-ApplicationDevelopment',
+            'IIS-ISAPIExtensions','IIS-ISAPIFilter','IIS-HealthAndDiagnostics',
+            'IIS-HttpLogging','IIS-Security','IIS-RequestFiltering','IIS-ManagementConsole'
+          )
+          foreach ($feature in $features) {
+            Enable-WindowsOptionalFeature -Online -FeatureName $feature -All -NoRestart | Out-Null
+          }
+          $hosting = Join-Path $env:RUNNER_TEMP 'dotnet-hosting-11.0.0-win.exe'
+          Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/11.0.0/dotnet-hosting-11.0.0-win.exe' -OutFile $hosting
+          $process = Start-Process $hosting -ArgumentList '/quiet','/norestart' -Wait -PassThru
+          if ($process.ExitCode -notin @(0,3010)) { throw "Hosting bundle exit code $($process.ExitCode)" }
+          Import-Module WebAdministration
+          if ((Get-Service W3SVC).Status -ne 'Running') { Start-Service W3SVC }
+          & iisreset.exe /restart | Out-Host
+
+      - name: Validate natural IIS log ingress and clean up
+        shell: pwsh
+        run: ./.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blazor-opaque-iis-log-ingress-evidence
+          path: opaque-iis-evidence
+          if-no-files-found: warn
+          retention-days: 7
