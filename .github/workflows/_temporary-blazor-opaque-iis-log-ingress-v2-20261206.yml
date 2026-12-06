@@ -60,6 +60,10 @@ jobs:
           if (-not $content.Contains($oldSha)) { throw 'SHA helper source line not found' }
           $content = $content.Replace($oldSha, $newSha)
           $content = $content.Replace('$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags).Value', '$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags)')
+          $content = $content.Replace("    New-LocalUser -Name `$readerName -Password `$readerPassword -PasswordNeverExpires -UserMayNotChangePassword | Out-Null", "    New-LocalUser -Name `$readerName -Password `$readerPassword -PasswordNeverExpires -UserMayNotChangePassword | Out-Null`r`n    Add-LocalGroupMember -Group 'Users' -Member `$readerName")
+          $content = $content.Replace('    $attackerRedeem = Send-Get $attacker "$base/$loggedOpaque"', "    `$attackerProofAfterRestart = (Body (Send-Get `$attacker \"`$base/proof/attacker-b\")) | ConvertFrom-Json`r`n    `$attackerRedeem = Send-Get `$attacker \"`$base/`$loggedOpaque\"")
+          $content = $content.Replace("              ownProofMatch = (Sha `$attackerOwnParams['ticket']) -eq `$attackerProof.sha256", "              ownProofMatch = (Sha `$attackerOwnParams['ticket']) -eq `$attackerProofAfterRestart.sha256")
+          $content = $content.Replace('(Get-Content $latestLog | Where-Object', '(Get-Content $latestLog.FullName | Where-Object')
           Set-Content -Path $path -Value $content -Encoding UTF8
 
       - name: Validate natural IIS log ingress and clean up
