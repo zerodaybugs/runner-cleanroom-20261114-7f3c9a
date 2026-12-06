@@ -23,7 +23,7 @@ jobs:
           dotnet-version: '11.0.100'
 
       - name: Enable IIS and install exact hosting bundle
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -37,7 +37,7 @@ jobs:
             Enable-WindowsOptionalFeature -Online -FeatureName $feature -All -NoRestart | Out-Null
           }
           $hosting = Join-Path $env:RUNNER_TEMP 'dotnet-hosting-11.0.0-win.exe'
-          Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/11.0.0/dotnet-hosting-11.0.0-win.exe' -OutFile $hosting
+          Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/11.0.0/dotnet-hosting-11.0.0-win.exe' -OutFile $hosting -UseBasicParsing
           $process = Start-Process $hosting -ArgumentList '/quiet','/norestart' -Wait -PassThru
           if ($process.ExitCode -notin @(0,3010)) { throw "Hosting bundle exit code $($process.ExitCode)" }
           Import-Module WebAdministration
@@ -45,7 +45,7 @@ jobs:
           & iisreset.exe /restart | Out-Host
 
       - name: Validate natural IIS log ingress and clean up
-        shell: pwsh
+        shell: powershell
         run: ./.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1
 
       - name: Upload evidence
