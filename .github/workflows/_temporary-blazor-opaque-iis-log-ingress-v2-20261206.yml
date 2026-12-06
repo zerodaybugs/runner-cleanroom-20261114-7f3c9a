@@ -53,6 +53,7 @@ jobs:
           $replacement = "function Sha([string]`$value) {`r`n    `$bytes = [Text.Encoding]::UTF8.GetBytes(`$value)`r`n    `$algorithm = [Security.Cryptography.SHA256]::Create()`r`n    try { `$hash = `$algorithm.ComputeHash(`$bytes) }`r`n    finally { `$algorithm.Dispose() }`r`n    return -join (`$hash | ForEach-Object { `$_ .ToString('x2') })`r`n}"
           $replacement = $replacement.Replace('$_ .ToString','`$_.ToString')
           $content = [regex]::Replace($content, '(?s)function Sha\(\[string\]\$value\) \{.*?\r?\n\}', $replacement)
+          $content = $content.Replace('$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags).Value', '$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags)')
           Set-Content -Path $path -Value $content -Encoding UTF8
 
       - name: Validate natural IIS log ingress and clean up
