@@ -1,4 +1,4 @@
-name: temporary-blazor-opaque-iis-log-ingress-v2-20261206
+name: temporary-blazor-opaque-iis-log-ingress-matrix-20261206
 
 on:
   push:
@@ -11,16 +11,28 @@ permissions:
 
 jobs:
   validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: net10
+            sdk: 10.0.404
+            tfm: net10.0
+            aspnet: 10.0.15
+          - id: net11
+            sdk: 11.0.100
+            tfm: net11.0
+            aspnet: 11.0.0
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install exact .NET 11 SDK
+      - name: Install exact SDK
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '11.0.100'
+          dotnet-version: '${{ matrix.sdk }}'
 
       - name: Enable IIS and install exact hosting bundle
         shell: powershell
@@ -36,19 +48,20 @@ jobs:
           foreach ($feature in $features) {
             Enable-WindowsOptionalFeature -Online -FeatureName $feature -All -NoRestart | Out-Null
           }
-          $hosting = Join-Path $env:RUNNER_TEMP 'dotnet-hosting-11.0.0-win.exe'
-          Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/11.0.0/dotnet-hosting-11.0.0-win.exe' -OutFile $hosting -UseBasicParsing
+          $hosting = Join-Path $env:RUNNER_TEMP 'dotnet-hosting-${{ matrix.aspnet }}-win.exe'
+          Invoke-WebRequest 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/${{ matrix.aspnet }}/dotnet-hosting-${{ matrix.aspnet }}-win.exe' -OutFile $hosting -UseBasicParsing
           $process = Start-Process $hosting -ArgumentList '/quiet','/norestart' -Wait -PassThru
           if ($process.ExitCode -notin @(0,3010)) { throw "Hosting bundle exit code $($process.ExitCode)" }
           Import-Module WebAdministration
           if ((Get-Service W3SVC).Status -ne 'Running') { Start-Service W3SVC }
           & iisreset.exe /restart | Out-Host
 
-      - name: Patch harness for Windows PowerShell
+      - name: Patch harness for exact gate and Windows PowerShell
         shell: powershell
         run: |
           $path = '.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1'
           $content = Get-Content $path -Raw
+          $content = $content.Replace('<TargetFramework>net11.0</TargetFramework>', '<TargetFramework>${{ matrix.tfm }}</TargetFramework>')
           $content = $content.Replace('using Microsoft.AspNetCore.Components;', "using Microsoft.AspNetCore.Components;`r`nusing Microsoft.AspNetCore.Components.Endpoints;")
 
           $oldSha = '    return ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))).ToLowerInvariant()'
@@ -86,11 +99,24 @@ jobs:
         shell: powershell
         run: ./.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1
 
+      - name: Record exact gate
+        if: always()
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force opaque-iis-evidence | Out-Null
+          @{
+            id = '${{ matrix.id }}'
+            sdk = '${{ matrix.sdk }}'
+            tfm = '${{ matrix.tfm }}'
+            aspnet = '${{ matrix.aspnet }}'
+            commit = '${{ github.sha }}'
+          } | ConvertTo-Json | Set-Content -Encoding UTF8 opaque-iis-evidence/gate.json
+
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: blazor-opaque-iis-log-ingress-evidence
+          name: blazor-opaque-iis-log-ingress-${{ matrix.id }}
           path: opaque-iis-evidence
           if-no-files-found: warn
           retention-days: 7
