@@ -50,9 +50,15 @@ jobs:
           $path = '.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1'
           $content = Get-Content $path -Raw
           $content = $content.Replace('using Microsoft.AspNetCore.Components;', "using Microsoft.AspNetCore.Components;`r`nusing Microsoft.AspNetCore.Components.Endpoints;")
-          $replacement = "function Sha([string]`$value) {`r`n    `$bytes = [Text.Encoding]::UTF8.GetBytes(`$value)`r`n    `$algorithm = [Security.Cryptography.SHA256]::Create()`r`n    try { `$hash = `$algorithm.ComputeHash(`$bytes) }`r`n    finally { `$algorithm.Dispose() }`r`n    return -join (`$hash | ForEach-Object { `$_ .ToString('x2') })`r`n}"
-          $replacement = $replacement.Replace('$_ .ToString','`$_.ToString')
-          $content = [regex]::Replace($content, '(?s)function Sha\(\[string\]\$value\) \{.*?\r?\n\}', $replacement)
+          $oldSha = '    return ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))).ToLowerInvariant()'
+          $newSha = @(
+            '    $algorithm = [Security.Cryptography.SHA256]::Create()'
+            '    try { $hash = $algorithm.ComputeHash($bytes) }'
+            '    finally { $algorithm.Dispose() }'
+            '    return -join ($hash | ForEach-Object { $_.ToString(''x2'') })'
+          ) -join "`r`n"
+          if (-not $content.Contains($oldSha)) { throw 'SHA helper source line not found' }
+          $content = $content.Replace($oldSha, $newSha)
           $content = $content.Replace('$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags).Value', '$flags = [string](Get-ItemProperty "IIS:\Sites\$siteName" -Name logFile.logExtFileFlags)')
           Set-Content -Path $path -Value $content -Encoding UTF8
 
