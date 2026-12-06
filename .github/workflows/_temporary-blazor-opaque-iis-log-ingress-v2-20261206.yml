@@ -44,6 +44,29 @@ jobs:
           if ((Get-Service W3SVC).Status -ne 'Running') { Start-Service W3SVC }
           & iisreset.exe /restart | Out-Host
 
+      - name: Patch harness for Windows PowerShell
+        shell: powershell
+        run: |
+          $path = '.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1'
+          $content = Get-Content $path -Raw
+          $content = $content.Replace(
+            'using Microsoft.AspNetCore.Components;' + [Environment]::NewLine + 'using OpaqueIis.Components;',
+            'using Microsoft.AspNetCore.Components;' + [Environment]::NewLine + 'using Microsoft.AspNetCore.Components.Endpoints;' + [Environment]::NewLine + 'using OpaqueIis.Components;')
+          if ($content -notmatch 'Microsoft.AspNetCore.Components.Endpoints') {
+            $content = $content.Replace('using Microsoft.AspNetCore.Components;', "using Microsoft.AspNetCore.Components;`r`nusing Microsoft.AspNetCore.Components.Endpoints;")
+          }
+          $replacement = @'
+function Sha([string]$value) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($value)
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $algorithm.ComputeHash($bytes) }
+    finally { $algorithm.Dispose() }
+    return -join ($hash | ForEach-Object { $_.ToString('x2') })
+}
+'@
+          $content = [regex]::Replace($content, '(?s)function Sha\(\[string\]\$value\) \{.*?\r?\n\}', $replacement.Trim())
+          Set-Content -Path $path -Value $content -Encoding UTF8
+
       - name: Validate natural IIS log ingress and clean up
         shell: powershell
         run: ./.github/scripts/validate-blazor-opaque-iis-log-ingress.ps1
