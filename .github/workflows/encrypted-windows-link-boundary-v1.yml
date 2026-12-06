@@ -1,0 +1,226 @@
+name: Encrypted Windows link-boundary clean-room matrix
+
+on:
+  push:
+    branches:
+      - research/windows-link-boundary-cleanroom-20261206
+    paths:
+      - .github/workflows/encrypted-windows-link-boundary-v1.yml
+      - sealed/link-boundary-v1.*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: ${{ matrix.sdk }} / ${{ matrix.os }} / repeat-${{ matrix.repeat }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: '10.0.404'
+            os: windows-2022
+            repeat: '1'
+          - sdk: '10.0.404'
+            os: windows-2025
+            repeat: '2'
+          - sdk: '11.0.100'
+            os: windows-2022
+            repeat: '1'
+          - sdk: '11.0.100'
+            os: windows-2025
+            repeat: '2'
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_MULTILEVEL_LOOKUP: '0'
+
+    steps:
+      - name: Checkout sealed inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install exact SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+          check-latest: false
+          cache: false
+
+      - name: Unseal and execute private matrix
+        id: execute
+        continue-on-error: true
+        shell: pwsh
+        env:
+          WRAPPING_KEY_B64: ${{ secrets.PAYLOAD_KEY_B64 }}
+          SDK_VERSION: ${{ matrix.sdk }}
+          REPEAT_ID: ${{ matrix.repeat }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WRAPPING_KEY_B64)) { throw 'wrapping key missing' }
+
+          function Get-Sha256([string]$Path) {
+              return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+          }
+
+          $wrappingKey = [Convert]::FromBase64String($env:WRAPPING_KEY_B64)
+          if ($wrappingKey.Length -ne 32) { throw 'wrapping key length invalid' }
+          $wrappedPrivate = [IO.File]::ReadAllBytes('bootstrap/private.pem.enc')
+          $wrapIv = [Convert]::FromHexString((Get-Content -LiteralPath 'bootstrap/private.iv.hex' -Raw).Trim())
+          $aes = [Security.Cryptography.Aes]::Create()
+          try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $wrappingKey
+              $aes.IV = $wrapIv
+              $decryptor = $aes.CreateDecryptor()
+              try { $privatePemBytes = $decryptor.TransformFinalBlock($wrappedPrivate, 0, $wrappedPrivate.Length) }
+              finally { $decryptor.Dispose() }
+          }
+          finally { $aes.Dispose() }
+
+          $rsa = [Security.Cryptography.RSA]::Create()
+          try {
+              $rsa.ImportFromPem([Text.Encoding]::ASCII.GetString($privatePemBytes))
+              $wrappedPayloadKey = [Convert]::FromBase64String((Get-Content -LiteralPath 'sealed/link-boundary-v1.key.enc.b64' -Raw).Trim())
+              $payloadKey = $rsa.Decrypt($wrappedPayloadKey, [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+          }
+          finally { $rsa.Dispose() }
+          if ($payloadKey.Length -ne 32) { throw 'payload key length invalid' }
+          [IO.File]::WriteAllBytes((Join-Path $env:RUNNER_TEMP 'link-boundary-v1.runtime.key'), $payloadKey)
+
+          $payloadIv = [Convert]::FromHexString((Get-Content -LiteralPath 'sealed/link-boundary-v1.iv.hex' -Raw).Trim())
+          $payloadCipher = [Convert]::FromBase64String((Get-Content -LiteralPath 'sealed/link-boundary-v1.enc.b64' -Raw).Trim())
+          [IO.File]::WriteAllBytes((Join-Path $env:RUNNER_TEMP 'link-boundary-v1.payload.enc'), $payloadCipher)
+          if ((Get-Sha256 (Join-Path $env:RUNNER_TEMP 'link-boundary-v1.payload.enc')) -ne (Get-Content -LiteralPath 'sealed/link-boundary-v1.cipher.sha256' -Raw).Trim()) {
+              throw 'payload cipher hash mismatch'
+          }
+
+          $aes = [Security.Cryptography.Aes]::Create()
+          try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $payloadKey
+              $aes.IV = $payloadIv
+              $decryptor = $aes.CreateDecryptor()
+              try { $payloadGzip = $decryptor.TransformFinalBlock($payloadCipher, 0, $payloadCipher.Length) }
+              finally { $decryptor.Dispose() }
+          }
+          finally { $aes.Dispose() }
+
+          $payloadGzipPath = Join-Path $env:RUNNER_TEMP 'link-boundary-v1.ps1.gz'
+          $payloadPath = Join-Path $env:RUNNER_TEMP 'link-boundary-v1.ps1'
+          [IO.File]::WriteAllBytes($payloadGzipPath, $payloadGzip)
+          if ((Get-Sha256 $payloadGzipPath) -ne (Get-Content -LiteralPath 'sealed/link-boundary-v1.gzip.sha256' -Raw).Trim()) {
+              throw 'payload gzip hash mismatch'
+          }
+
+          $input = [IO.File]::OpenRead($payloadGzipPath)
+          try {
+              $gzip = [IO.Compression.GZipStream]::new($input, [IO.Compression.CompressionMode]::Decompress)
+              try {
+                  $output = [IO.File]::Create($payloadPath)
+                  try { $gzip.CopyTo($output) } finally { $output.Dispose() }
+              }
+              finally { $gzip.Dispose() }
+          }
+          finally { $input.Dispose() }
+          if ((Get-Sha256 $payloadPath) -ne (Get-Content -LiteralPath 'sealed/link-boundary-v1.plain.sha256' -Raw).Trim()) {
+              throw 'payload plain hash mismatch'
+          }
+
+          & pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $payloadPath
+          exit $LASTEXITCODE
+
+      - name: Seal private evidence
+        if: always()
+        shell: pwsh
+        env:
+          EXECUTE_OUTCOME: ${{ steps.execute.outcome }}
+          SDK_VERSION: ${{ matrix.sdk }}
+          REPEAT_ID: ${{ matrix.repeat }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Sha256([string]$Path) {
+              return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+          }
+
+          $keyPath = Join-Path $env:RUNNER_TEMP 'link-boundary-v1.runtime.key'
+          if (-not (Test-Path -LiteralPath $keyPath)) { throw 'runtime evidence key missing' }
+          $payloadKey = [IO.File]::ReadAllBytes($keyPath)
+          if ($payloadKey.Length -ne 32) { throw 'runtime evidence key length invalid' }
+
+          $evidenceDirs = @(Get-ChildItem -LiteralPath . -Directory -Filter 'evidence-link-boundary-v1-*')
+          if ($evidenceDirs.Count -eq 0) {
+              $fallback = Join-Path (Get-Location) ("evidence-link-boundary-v1-fallback-" + [guid]::NewGuid().ToString('N'))
+              New-Item -ItemType Directory -Force -Path $fallback | Out-Null
+              @('NO_EVIDENCE_DIRECTORY', "EXECUTE_OUTCOME=$env:EXECUTE_OUTCOME") | Set-Content -LiteralPath (Join-Path $fallback 'status.txt') -Encoding ascii
+              $evidenceDirs = @((Get-Item -LiteralPath $fallback))
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP ("link-boundary-v1-stage-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($dir in $evidenceDirs) {
+              Copy-Item -LiteralPath $dir.FullName -Destination (Join-Path $stage $dir.Name) -Recurse -Force
+          }
+          $zipPath = Join-Path $env:RUNNER_TEMP 'link-boundary-v1.evidence.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+          $plainHash = Get-Sha256 $zipPath
+          $evidenceIv = [Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
+          $plain = [IO.File]::ReadAllBytes($zipPath)
+          $aes = [Security.Cryptography.Aes]::Create()
+          try {
+              $aes.Mode = [Security.Cryptography.CipherMode]::CBC
+              $aes.Padding = [Security.Cryptography.PaddingMode]::PKCS7
+              $aes.Key = $payloadKey
+              $aes.IV = $evidenceIv
+              $encryptor = $aes.CreateEncryptor()
+              try { $cipher = $encryptor.TransformFinalBlock($plain, 0, $plain.Length) }
+              finally { $encryptor.Dispose() }
+          }
+          finally { $aes.Dispose() }
+
+          $sealed = Join-Path (Get-Location) 'sealed-private-evidence'
+          New-Item -ItemType Directory -Force -Path $sealed | Out-Null
+          $cipherPath = Join-Path $sealed 'evidence.enc'
+          [IO.File]::WriteAllBytes($cipherPath, $cipher)
+          [Convert]::ToHexString($evidenceIv).ToLowerInvariant() | Set-Content -LiteralPath (Join-Path $sealed 'evidence.iv.hex') -Encoding ascii
+          $plainHash | Set-Content -LiteralPath (Join-Path $sealed 'evidence.plain.sha256') -Encoding ascii
+          (Get-Sha256 $cipherPath) | Set-Content -LiteralPath (Join-Path $sealed 'evidence.cipher.sha256') -Encoding ascii
+          @(
+              'FORMAT=ZDB-AES-256-CBC-PKCS7-V1',
+              'CANDIDATE=link-boundary-v1',
+              "SDK=$env:SDK_VERSION",
+              "REPEAT=$env:REPEAT_ID",
+              "RUNNER=$env:ImageOS",
+              "RUN_ID=$env:GITHUB_RUN_ID",
+              "SOURCE_SHA=$env:GITHUB_SHA",
+              "EXECUTE_OUTCOME=$env:EXECUTE_OUTCOME"
+          ) | Set-Content -LiteralPath (Join-Path $sealed 'metadata.txt') -Encoding ascii
+
+          Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $zipPath,$keyPath,(Join-Path $env:RUNNER_TEMP 'link-boundary-v1.ps1'),(Join-Path $env:RUNNER_TEMP 'link-boundary-v1.ps1.gz'),(Join-Path $env:RUNNER_TEMP 'link-boundary-v1.payload.enc') -Force -ErrorAction SilentlyContinue
+          foreach ($dir in $evidenceDirs) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+
+      - name: Upload sealed evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: link-boundary-v1-${{ matrix.sdk }}-${{ matrix.os }}-r${{ matrix.repeat }}
+          path: sealed-private-evidence
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Enforce private matrix result
+        if: always()
+        shell: pwsh
+        run: |
+          if ('${{ steps.execute.outcome }}' -ne 'success') {
+              throw 'Private matrix failed; inspect sealed evidence.'
+          }
