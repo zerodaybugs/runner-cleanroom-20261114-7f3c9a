@@ -1,0 +1,60 @@
+name: TemplateEngine encrypted runner key generation
+
+on:
+  push:
+    branches:
+      - te-win-public-envelope-probe-20261210-v1
+    paths:
+      - .github/workflows/te-envelope-keygen-20261210.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  keygen:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Generate ephemeral RSA envelope keypair
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $privateDir = Join-Path $env:RUNNER_TEMP 'te-envelope-private'
+          $publicDir = Join-Path $env:GITHUB_WORKSPACE 'te-envelope-public'
+          New-Item -ItemType Directory -Force -Path $privateDir,$publicDir | Out-Null
+          $rsa = [System.Security.Cryptography.RSA]::Create(3072)
+          try {
+            $privatePem = $rsa.ExportPkcs8PrivateKeyPem()
+            $publicPem = $rsa.ExportSubjectPublicKeyInfoPem()
+          }
+          finally {
+            $rsa.Dispose()
+          }
+          [IO.File]::WriteAllText((Join-Path $privateDir 'private-key.pem'), $privatePem, [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText((Join-Path $publicDir 'public-key.pem'), $publicPem, [Text.UTF8Encoding]::new($false))
+          $publicHash = (Get-FileHash -LiteralPath (Join-Path $publicDir 'public-key.pem') -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{
+            schema = 1
+            algorithm = 'RSA-3072/OAEP-SHA256'
+            cacheKey = 'te-envelope-private-df4919edd1ca7f0e5116b2671592ec93cacc17822c0d2ae5'
+            publicKeySha256 = $publicHash
+            generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            runId = $env:GITHUB_RUN_ID
+            repository = $env:GITHUB_REPOSITORY
+            ref = $env:GITHUB_REF
+          } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $publicDir 'KEY_RECEIPT.json') -Encoding utf8
+          Write-Host 'ENVELOPE_KEYGEN=PASS'
+      - name: Save private key to branch-scoped Actions cache
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/te-envelope-private
+          key: te-envelope-private-df4919edd1ca7f0e5116b2671592ec93cacc17822c0d2ae5
+      - name: Upload public key and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: te-envelope-public-key-${{ github.run_id }}
+          path: te-envelope-public
+          if-no-files-found: error
+          retention-days: 1
