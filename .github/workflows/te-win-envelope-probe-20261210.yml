@@ -1,0 +1,42 @@
+name: TemplateEngine Windows envelope probe
+
+on:
+  push:
+    branches:
+      - te-win-public-envelope-probe-20261210-v1
+    paths:
+      - .github/workflows/te-win-envelope-probe-20261210.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Produce bounded runner receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path receipt | Out-Null
+          [ordered]@{
+            schema = 1
+            verdict = 'WINDOWS_RUNNER_PROBE_PASS'
+            generatedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+            imageOs = $env:ImageOS
+            imageVersion = $env:ImageVersion
+            runnerName = $env:RUNNER_NAME
+            runnerArch = $env:RUNNER_ARCH
+            os = Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber, OsArchitecture
+            powershell = $PSVersionTable.PSVersion.ToString()
+          } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath receipt\WINDOWS_RUNNER_PROBE.json -Encoding utf8
+          Write-Host 'WINDOWS_RUNNER_PROBE=PASS'
+      - name: Upload bounded receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: te-windows-runner-probe-${{ github.run_id }}
+          path: receipt/WINDOWS_RUNNER_PROBE.json
+          if-no-files-found: error
+          retention-days: 1
