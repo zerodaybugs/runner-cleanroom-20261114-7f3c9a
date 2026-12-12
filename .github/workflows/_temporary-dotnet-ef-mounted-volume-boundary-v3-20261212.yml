@@ -1,0 +1,41 @@
+name: temporary-dotnet-ef-mounted-volume-boundary-v3-20261212
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-dotnet-ef-mounted-volume-boundary-v3-20261212.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact current .NET SDK gates
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.405
+            11.0.101
+
+      - name: Patch harness for secondary logon
+        shell: powershell
+        run: ./.github/scripts/patch-dotnet-ef-mounted-volume-harness-v3.ps1
+
+      - name: Run mounted-volume trust-boundary validation
+        shell: powershell
+        run: ./.github/scripts/validate-dotnet-ef-mounted-volume-boundary.ps1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-ef-mounted-volume-boundary-evidence-v3
+          path: ef-mount-boundary-evidence
+          if-no-files-found: warn
+          retention-days: 7
