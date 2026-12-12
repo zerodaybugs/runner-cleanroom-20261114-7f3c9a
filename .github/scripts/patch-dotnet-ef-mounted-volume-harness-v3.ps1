@@ -124,7 +124,9 @@ if (-not $cleanupRegex.IsMatch($content)) { throw 'Original cleanup mount block 
 $content = $cleanupRegex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $newCleanup }, 1)
 
 # The attacker owns C:\.config during the test. Cleanup must explicitly take ownership before removal.
-$configCleanupPattern = "(?m)^\s{4}try \{ Remove-Item -Recurse -Force 'C:\\\\.config' -ErrorAction SilentlyContinue; \\$cleanup\\.actions \\+= 'removed C:\\\\.config' \\} catch \\{ \\$cleanup\\.actions \\+= 'failed remove C:\\\\.config: ' \\+ \\$_\\.Exception\\.Message \\}$"
+$oldConfigCleanup = @'
+    try { Remove-Item -Recurse -Force 'C:\.config' -ErrorAction SilentlyContinue; $cleanup.actions += 'removed C:\.config' } catch { $cleanup.actions += 'failed remove C:\.config: ' + $_.Exception.Message }
+'@.TrimEnd()
 $configCleanupReplacement = @'
     try {
         if (Test-Path 'C:\.config') {
@@ -135,6 +137,7 @@ $configCleanupReplacement = @'
         $cleanup.actions += 'removed C:\.config'
     } catch { $cleanup.actions += 'failed remove C:\.config: ' + $_.Exception.Message }
 '@.TrimEnd()
-$content = [regex]::Replace($content, $configCleanupPattern, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $configCleanupReplacement }, 1)
+if (-not $content.Contains($oldConfigCleanup)) { throw 'Original C:\.config cleanup block not found' }
+$content = $content.Replace($oldConfigCleanup, $configCleanupReplacement)
 
 Set-Content -Path $path -Value $content -Encoding UTF8
