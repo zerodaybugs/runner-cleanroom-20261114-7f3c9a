@@ -10,6 +10,10 @@ $content = $content.Replace('$path:', '${path}:')
 $content = $content.Replace('$attackerSid:', '${attackerSid}:')
 $content = $content.Replace('`$repo:', '`${repo}:')
 
+# Native dotnet writes first-run/workload diagnostics to stderr even when the command can continue.
+# The generated child scripts check every native exit code explicitly, so do not promote native stderr records to terminating PowerShell errors.
+$content = $content.Replace('`$ErrorActionPreference=''Stop''', '`$ErrorActionPreference=''Continue''')
+
 # The projects do not use workloads. Disable SDK advertising/workload verification so the lab exercises EF tooling rather than per-user first-run workload state.
 $envAnchor = '$ProgressPreference = ''SilentlyContinue'''
 $envInsert = @'
