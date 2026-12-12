@@ -3,8 +3,24 @@ $ErrorActionPreference = 'Stop'
 
 $path = '.github/scripts/validate-dotnet-ef-mounted-volume-boundary.ps1'
 $content = Get-Content $path -Raw
-$content = $content.Replace('$path:', '${path}:')
-$content = $content.Replace('$attackerSid:', '${attackerSid}:')
+$content = $content.Replace("`r`n", "`n")
+
+# Repair every escaped variable immediately followed by ':' inside generated PowerShell scripts.
+$content = [regex]::Replace(
+    $content,
+    '```\$([A-Za-z_][A-Za-z0-9_]*):',
+    [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        return '`${' + $match.Groups[1].Value + '}:'
+    })
+# Repair the same parser hazard in the outer harness if present.
+$content = [regex]::Replace(
+    $content,
+    '(?<!`)\$([A-Za-z_][A-Za-z0-9_]*):',
+    [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        return '${' + $match.Groups[1].Value + '}:'
+    })
 
 $replacement = @'
 function Invoke-LocalTask {
@@ -22,6 +38,9 @@ function Invoke-LocalTask {
     $credential = [pscredential]::new("$env:COMPUTERNAME\$User", $securePassword)
     $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath)
     $process = Start-Process -FilePath $powershell -Credential $credential -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0 -and -not (Test-Path $MarkerPath)) {
+        throw "Secondary-logon process $TaskPrefix exited $($process.ExitCode) without marker"
+    }
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         if (Test-Path $MarkerPath) { break }
@@ -38,8 +57,28 @@ function Invoke-LocalTask {
 }
 '@
 
-$pattern = '(?s)function Invoke-LocalTask \{.*?\r?\n\}\r?\n\r?\nAdd-Type'
+$pattern = '(?s)function Invoke-LocalTask \{.*?\n\}\n\nAdd-Type'
 $regex = [regex]::new($pattern)
 if (-not $regex.IsMatch($content)) { throw 'Invoke-LocalTask function pattern not found' }
-$content = $regex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $replacement + "`r`n`r`nAdd-Type" }, 1)
+$content = $regex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $replacement + "`n`nAdd-Type" }, 1)
+
+$oldMount = @'
+    $volumeGuid = (& mountvol.exe 'V:\' '/L' | Out-String).Trim()
+    if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
+    Invoke-Checked 'mountvol.exe' @($mountPath + '\', $volumeGuid)
+'@
+$newMount = @'
+    $partition = Get-Partition -DriveLetter V
+    Add-PartitionAccessPath -DiskNumber $partition.DiskNumber -PartitionNumber $partition.PartitionNumber -AccessPath ($mountPath + '\')
+    $volumeGuid = (Get-Volume -DriveLetter V).Path
+    if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
+'@
+if (-not $content.Contains($oldMount.TrimEnd())) { throw 'Original mount block not found' }
+$content = $content.Replace($oldMount.TrimEnd(), $newMount.TrimEnd())
+
+$oldCleanup = "    try { & mountvol.exe (`$mountPath + '\') /D | Out-Null; `$cleanup.actions += 'removed folder mount point' } catch { `$cleanup.actions += 'failed folder unmount: ' + `$_.Exception.Message }"
+$newCleanup = "    try { `$partition = Get-Partition -DriveLetter V; Remove-PartitionAccessPath -DiskNumber `$partition.DiskNumber -PartitionNumber `$partition.PartitionNumber -AccessPath (`$mountPath + '\'); `$cleanup.actions += 'removed folder mount point' } catch { `$cleanup.actions += 'failed folder unmount: ' + `$_.Exception.Message }"
+if (-not $content.Contains($oldCleanup)) { throw 'Original cleanup mount block not found' }
+$content = $content.Replace($oldCleanup, $newCleanup)
+
 Set-Content -Path $path -Value $content -Encoding UTF8
