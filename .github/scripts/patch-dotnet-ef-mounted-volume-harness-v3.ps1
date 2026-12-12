@@ -60,12 +60,15 @@ $newMount = $newMount.Replace("+ '\\'", "+ '\'")
 $mountPattern = '(?ms)^\s{4}\$volumeGuid = \(& mountvol\.exe ''V:\\'' ''/L'' \| Out-String\)\.Trim\(\)\n\s{4}if \(\[string\]::IsNullOrWhiteSpace\(\$volumeGuid\)\) \{ throw ''Unable to resolve V: volume GUID'' \}\n\s{4}Invoke-Checked ''mountvol\.exe'' @\(\$mountPath \+ ''\\'', \$volumeGuid\)'
 $mountRegex = [regex]::new($mountPattern)
 if (-not $mountRegex.IsMatch($content)) { throw 'Original mount block not found' }
-$content = $mountRegex.Replace($content, $newMount.TrimEnd(), 1)
+$content = $mountRegex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $newMount.TrimEnd() }, 1)
 
 $cleanupPattern = '(?m)^\s{4}try \{ & mountvol\.exe \(\$mountPath \+ ''\\''\) /D \| Out-Null; \$cleanup\.actions \+= ''removed folder mount point'' \} catch \{ \$cleanup\.actions \+= ''failed folder unmount: '' \+ \$_\.Exception\.Message \}$'
-$newCleanup = "    try { `$partition = Get-Partition -DriveLetter V; Remove-PartitionAccessPath -DiskNumber `$partition.DiskNumber -PartitionNumber `$partition.PartitionNumber -AccessPath (`$mountPath + '\'); `$cleanup.actions += 'removed folder mount point' } catch { `$cleanup.actions += 'failed folder unmount: ' + `$_.Exception.Message }"
+$newCleanup = @'
+    try { $partition = Get-Partition -DriveLetter V; Remove-PartitionAccessPath -DiskNumber $partition.DiskNumber -PartitionNumber $partition.PartitionNumber -AccessPath ($mountPath + '\'); $cleanup.actions += 'removed folder mount point' } catch { $cleanup.actions += 'failed folder unmount: ' + $_.Exception.Message }
+'@
+$newCleanup = $newCleanup.Replace("+ '\\'", "+ '\'").TrimEnd()
 $cleanupRegex = [regex]::new($cleanupPattern)
 if (-not $cleanupRegex.IsMatch($content)) { throw 'Original cleanup mount block not found' }
-$content = $cleanupRegex.Replace($content, $newCleanup, 1)
+$content = $cleanupRegex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $newCleanup }, 1)
 
 Set-Content -Path $path -Value $content -Encoding UTF8
