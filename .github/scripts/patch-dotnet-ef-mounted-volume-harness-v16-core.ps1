@@ -7,7 +7,7 @@ $content = $content.Replace("`r`n", "`n")
 
 # Preserve the decisive standard-user matrix as an independent artifact and skip the
 # secondary administrator lane, which is not required to prove the trust-boundary bypass.
-$blockPattern = "(?ms)(^\s{4}Add-Step 'same-volume-root-control-complete'\s*$).*?(^\s{4}\$probeDir = Join-Path \$lab 'VolumeBoundaryProbe'\s*$)"
+$blockPattern = '(?ms)(^\s{4}Add-Step ''same-volume-root-control-complete''\s*$).*?(^\s{4}\$probeDir = Join-Path \$lab ''VolumeBoundaryProbe''\s*$)'
 $blockRegex = [regex]::new($blockPattern)
 if (-not $blockRegex.IsMatch($content)) { throw 'Admin-impact block boundaries not found' }
 
@@ -53,7 +53,7 @@ $coreBlock = @'
 
 $content = $blockRegex.Replace($content, [System.Text.RegularExpressions.MatchEvaluator]{ param($match) $coreBlock }, 1)
 
-$adminChecksPattern = "(?ms)^\s{4}\$checks\.adminMountedAliasExecutes\s*=.*?^\s{4}\$checks\.adminReportIsElevated\s*=.*?$"
+$adminChecksPattern = '(?ms)^\s{4}\$checks\.adminMountedAliasExecutes\s*=.*?^\s{4}\$checks\.adminReportIsElevated\s*=.*?$'
 $adminChecksRegex = [regex]::new($adminChecksPattern)
 if (-not $adminChecksRegex.IsMatch($content)) { throw 'Administrator check block not found' }
 $content = $adminChecksRegex.Replace($content, "    `$checks.adminLaneExplicitlyExcludedFromCoreGate = [bool]`$adminExploit.skipped", 1)
