@@ -11,7 +11,7 @@ $content = $content.Replace('$attackerSid:', '${attackerSid}:')
 $content = $content.Replace('`$repo:', '`${repo}:')
 
 # The projects do not use workloads. Disable SDK advertising/workload verification so secondary local users exercise EF tooling rather than first-run workload state.
-$envAnchor = "$ProgressPreference = 'SilentlyContinue'"
+$envAnchor = '$ProgressPreference = ''SilentlyContinue'''
 $envInsert = @'
 $ProgressPreference = 'SilentlyContinue'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
