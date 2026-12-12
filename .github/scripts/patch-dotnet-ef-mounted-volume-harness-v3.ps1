@@ -16,7 +16,10 @@ $envInsert = @'
 $ProgressPreference = 'SilentlyContinue'
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-$env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = '1'
+$env:DOTNET_NOLOGO = '1'
+$env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = 'true'
+$env:DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK = 'true'
+$env:DOTNET_SDK_VULNERABILITY_CHECK_DISABLE = 'true'
 $env:MSBuildEnableWorkloadResolver = 'false'
 '@.TrimEnd()
 if (-not $content.Contains($envAnchor)) { throw 'Environment anchor not found' }
