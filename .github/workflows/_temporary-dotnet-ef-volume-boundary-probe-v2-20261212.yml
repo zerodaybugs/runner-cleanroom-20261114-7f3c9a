@@ -1,0 +1,68 @@
+name: temporary-dotnet-ef-volume-boundary-probe-v2-20261212
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-dotnet-ef-volume-boundary-probe-v2-20261212.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact .NET 11 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Patch probe to classic DllImport marshalling
+        shell: powershell
+        run: |
+          $path = '.github/scripts/validate-dotnet-ef-volume-boundary-probe.ps1'
+          $content = Get-Content $path -Raw
+          $old = @'
+internal static partial class Native
+{
+    [LibraryImport("kernel32.dll", EntryPoint = "GetVolumePathNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetVolumePathName(string fileName, StringBuilder volumePathName, uint bufferLength);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetVolumeNameForVolumeMountPoint(string volumeMountPoint, StringBuilder volumeName, uint bufferLength);
+}
+'@
+          $new = @'
+internal static class Native
+{
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumePathNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetVolumePathName(string fileName, StringBuilder volumePathName, uint bufferLength);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetVolumeNameForVolumeMountPoint(string volumeMountPoint, StringBuilder volumeName, uint bufferLength);
+}
+'@
+          if (-not $content.Contains($old.Trim())) { throw 'P/Invoke block not found' }
+          $content = $content.Replace($old.Trim(), $new.Trim())
+          Set-Content -Path $path -Value $content -Encoding UTF8
+
+      - name: Run isolated volume-boundary probe
+        shell: powershell
+        run: ./.github/scripts/validate-dotnet-ef-volume-boundary-probe.ps1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-ef-volume-boundary-probe-evidence-v2
+          path: ef-volume-probe-evidence
+          if-no-files-found: warn
+          retention-days: 7
