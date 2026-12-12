@@ -10,7 +10,7 @@ $content = $content.Replace('$path:', '${path}:')
 $content = $content.Replace('$attackerSid:', '${attackerSid}:')
 $content = $content.Replace('`$repo:', '`${repo}:')
 
-# The projects do not use workloads. Disable SDK advertising/workload verification so secondary local users exercise EF tooling rather than first-run workload state.
+# The projects do not use workloads. Disable SDK advertising/workload verification so the lab exercises EF tooling rather than per-user first-run workload state.
 $envAnchor = '$ProgressPreference = ''SilentlyContinue'''
 $envInsert = @'
 $ProgressPreference = 'SilentlyContinue'
@@ -24,6 +24,22 @@ $env:MSBuildEnableWorkloadResolver = 'false'
 '@.TrimEnd()
 if (-not $content.Contains($envAnchor)) { throw 'Environment anchor not found' }
 $content = $content.Replace($envAnchor, $envInsert)
+
+# Start-Process -Credential builds the target user's environment. Put the same switches directly in every generated victim/scenario script.
+$childAnchor = '  `$env:PATH=''C:\Program Files\dotnet;C:\dotnet-tools;'' + `$env:PATH'
+$childInsert = @'
+  `$env:PATH='C:\Program Files\dotnet;C:\dotnet-tools;' + `$env:PATH
+  `$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'
+  `$env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
+  `$env:DOTNET_NOLOGO='1'
+  `$env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true'
+  `$env:DOTNET_SKIP_WORKLOAD_INTEGRITY_CHECK='true'
+  `$env:DOTNET_SDK_VULNERABILITY_CHECK_DISABLE='true'
+  `$env:MSBuildEnableWorkloadResolver='false'
+'@.TrimEnd()
+if (-not $content.Contains($childAnchor)) { throw 'Secondary-script environment anchor not found' }
+$content = $content.Replace($childAnchor, $childInsert)
+
 $content = $content.Replace(" restore --nologo 2>&1", " restore --nologo /p:MSBuildEnableWorkloadResolver=false 2>&1")
 $content = $content.Replace(" build --no-restore --nologo 2>&1", " build --no-restore --nologo /p:MSBuildEnableWorkloadResolver=false 2>&1")
 
