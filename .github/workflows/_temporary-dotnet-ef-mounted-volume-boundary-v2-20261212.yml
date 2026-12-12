@@ -1,0 +1,46 @@
+name: temporary-dotnet-ef-mounted-volume-boundary-v2-20261212
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-dotnet-ef-mounted-volume-boundary-v2-20261212.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact current .NET SDK gates
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.405
+            11.0.101
+
+      - name: Apply parser-only harness corrections
+        shell: powershell
+        run: |
+          $path = '.github/scripts/validate-dotnet-ef-mounted-volume-boundary.ps1'
+          $content = Get-Content $path -Raw
+          $content = $content.Replace('$path:', '${path}:')
+          $content = $content.Replace('$attackerSid:', '${attackerSid}:')
+          Set-Content -Path $path -Value $content -Encoding UTF8
+
+      - name: Run mounted-volume trust-boundary validation
+        shell: powershell
+        run: ./.github/scripts/validate-dotnet-ef-mounted-volume-boundary.ps1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-ef-mounted-volume-boundary-evidence-v2
+          path: ef-mount-boundary-evidence
+          if-no-files-found: warn
+          retention-days: 7
