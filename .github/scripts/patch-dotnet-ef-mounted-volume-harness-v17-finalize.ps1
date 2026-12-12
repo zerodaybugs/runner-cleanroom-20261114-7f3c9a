@@ -18,19 +18,12 @@ $consoleAnchor = 'Console.WriteLine(JsonSerializer.Serialize(rows, new JsonSeria
 if (-not $content.Contains($consoleAnchor)) { throw 'VolumeBoundaryProbe console anchor not found' }
 $content = $content.Replace($consoleAnchor, $consoleAnchor + "`n`n" + $nativeClass)
 
-# Cleanup must survive attacker-owned explicit ACLs and any exited build-server handle.
-$oldCleanup = @'
-    try {
-        if (Test-Path 'C:\.config') {
-            & takeown.exe /F 'C:\.config' /R /D Y | Out-Null
-            & icacls.exe 'C:\.config' /grant:r '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
-            Remove-Item -Recurse -Force 'C:\.config' -ErrorAction Stop
-        }
-        $cleanup.actions += 'removed C:\.config'
-    } catch { $cleanup.actions += 'failed remove C:\.config: ' + $_.Exception.Message }
-'@.TrimEnd()
+# Do not depend on the exact form of earlier cleanup patches. Insert one final forced,
+# idempotent cleanup immediately before zero-residue evaluation.
+$cleanupAnchor = '    $cleanup.zeroResidue = [ordered]@{'
+if (-not $content.Contains($cleanupAnchor)) { throw 'Cleanup zero-residue anchor not found' }
 
-$newCleanup = @'
+$forcedCleanup = @'
     try {
         if (Test-Path 'C:\.config') {
             try { & dotnet.exe build-server shutdown | Out-Null } catch { }
@@ -38,14 +31,16 @@ $newCleanup = @'
             & icacls.exe 'C:\.config' /reset /T /C | Out-Null
             & icacls.exe 'C:\.config' /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /T /C | Out-Null
             & attrib.exe -R -S -H 'C:\.config' /S /D 2>$null
-            & cmd.exe /d /s /c 'rd /s /q C:\.config'
+            Remove-Item -LiteralPath 'C:\.config' -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path 'C:\.config') {
+                & cmd.exe /d /s /c 'rd /s /q "C:\.config"'
+            }
             if (Test-Path 'C:\.config') { throw 'C:\.config still exists after forced cleanup' }
         }
-        $cleanup.actions += 'removed C:\.config'
-    } catch { $cleanup.actions += 'failed remove C:\.config: ' + $_.Exception.Message }
+        $cleanup.actions += 'forced final C:\.config cleanup'
+    } catch { $cleanup.actions += 'failed forced final C:\.config cleanup: ' + $_.Exception.Message }
 '@.TrimEnd()
 
-if (-not $content.Contains($oldCleanup)) { throw 'C:\.config cleanup block not found' }
-$content = $content.Replace($oldCleanup, $newCleanup)
+$content = $content.Replace($cleanupAnchor, $forcedCleanup + "`n" + $cleanupAnchor)
 
 Set-Content -Path $path -Value $content -Encoding UTF8
