@@ -1,0 +1,36 @@
+name: temporary-dotnet-ef-volume-boundary-probe-20261212
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-dotnet-ef-volume-boundary-probe-20261212.yml'
+      - '.github/scripts/validate-dotnet-ef-volume-boundary-probe.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact .NET 11 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.101'
+
+      - name: Run isolated volume-boundary probe
+        shell: powershell
+        run: ./.github/scripts/validate-dotnet-ef-volume-boundary-probe.ps1
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-ef-volume-boundary-probe-evidence
+          path: ef-volume-probe-evidence
+          if-no-files-found: warn
+          retention-days: 7
