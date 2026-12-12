@@ -67,8 +67,9 @@ $oldMount = @'
     if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
     Invoke-Checked 'mountvol.exe' @($mountPath + '\', $volumeGuid)
 '@
-# Backslash is not an escape character in PowerShell here-strings. Normalize the literal to the source form.
 $oldMount = $oldMount.Replace('V:\\', 'V:\').Replace("+ '\\'", "+ '\'")
+# A PowerShell here-string treats backslashes literally; reduce any remaining doubled literals.
+$oldMount = $oldMount.Replace('V:\', 'V:\').Replace("+ '\\'", "+ '\'")
 $newMount = @'
     $partition = Get-Partition -DriveLetter V
     Add-PartitionAccessPath -DiskNumber $partition.DiskNumber -PartitionNumber $partition.PartitionNumber -AccessPath ($mountPath + '\')
@@ -76,12 +77,24 @@ $newMount = @'
     if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
 '@
 $newMount = $newMount.Replace("+ '\\'", "+ '\'")
-if (-not $content.Contains($oldMount.TrimEnd())) { throw 'Original mount block not found' }
-$content = $content.Replace($oldMount.TrimEnd(), $newMount.TrimEnd())
 
-$oldCleanup = "    try { & mountvol.exe (`$mountPath + '\') /D | Out-Null; `$cleanup.actions += 'removed folder mount point' } catch { `$cleanup.actions += 'failed folder unmount: ' + `$_.Exception.Message }"
+# Match by the three semantic lines, independent of newline style and slash-string construction.
+$mountPattern = '(?ms)^\s{4}\$volumeGuid = \(& mountvol\.exe ''V:\\'' ''/L'' \| Out-String\)\.Trim\(\)\n\s{4}if \(\[string\]::IsNullOrWhiteSpace\(\$volumeGuid\)\) \{ throw ''Unable to resolve V: volume GUID'' \}\n\s{4}Invoke-Checked ''mountvol\.exe'' @\(\$mountPath \+ ''\\'', \$volumeGuid\)'
+$mountRegex = [regex]::new($mountPattern)
+if ($mountRegex.IsMatch($content)) {
+    $content = $mountRegex.Replace($content, $newMount.TrimEnd(), 1)
+}
+elseif ($content.Contains($oldMount.TrimEnd())) {
+    $content = $content.Replace($oldMount.TrimEnd(), $newMount.TrimEnd())
+}
+else {
+    throw 'Original mount block not found'
+}
+
+$cleanupPattern = '(?m)^\s{4}try \{ & mountvol\.exe \(\$mountPath \+ ''\\''\) /D \| Out-Null; \$cleanup\.actions \+= ''removed folder mount point'' \} catch \{ \$cleanup\.actions \+= ''failed folder unmount: '' \+ \$_\.Exception\.Message \}$'
 $newCleanup = "    try { `$partition = Get-Partition -DriveLetter V; Remove-PartitionAccessPath -DiskNumber `$partition.DiskNumber -PartitionNumber `$partition.PartitionNumber -AccessPath (`$mountPath + '\'); `$cleanup.actions += 'removed folder mount point' } catch { `$cleanup.actions += 'failed folder unmount: ' + `$_.Exception.Message }"
-if (-not $content.Contains($oldCleanup)) { throw 'Original cleanup mount block not found' }
-$content = $content.Replace($oldCleanup, $newCleanup)
+$cleanupRegex = [regex]::new($cleanupPattern)
+if (-not $cleanupRegex.IsMatch($content)) { throw 'Original cleanup mount block not found' }
+$content = $cleanupRegex.Replace($content, $newCleanup, 1)
 
 Set-Content -Path $path -Value $content -Encoding UTF8
