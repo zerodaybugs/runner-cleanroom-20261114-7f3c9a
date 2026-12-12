@@ -8,7 +8,7 @@ $content = $content.Replace("`r`n", "`n")
 # Repair every escaped variable immediately followed by ':' inside generated PowerShell scripts.
 $content = [regex]::Replace(
     $content,
-    '```\$([A-Za-z_][A-Za-z0-9_]*):',
+    '`\$([A-Za-z_][A-Za-z0-9_]*):',
     [System.Text.RegularExpressions.MatchEvaluator]{
         param($match)
         return '`${' + $match.Groups[1].Value + '}:'
@@ -67,12 +67,15 @@ $oldMount = @'
     if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
     Invoke-Checked 'mountvol.exe' @($mountPath + '\', $volumeGuid)
 '@
+# Backslash is not an escape character in PowerShell here-strings. Normalize the literal to the source form.
+$oldMount = $oldMount.Replace('V:\\', 'V:\').Replace("+ '\\'", "+ '\'")
 $newMount = @'
     $partition = Get-Partition -DriveLetter V
     Add-PartitionAccessPath -DiskNumber $partition.DiskNumber -PartitionNumber $partition.PartitionNumber -AccessPath ($mountPath + '\')
     $volumeGuid = (Get-Volume -DriveLetter V).Path
     if ([string]::IsNullOrWhiteSpace($volumeGuid)) { throw 'Unable to resolve V: volume GUID' }
 '@
+$newMount = $newMount.Replace("+ '\\'", "+ '\'")
 if (-not $content.Contains($oldMount.TrimEnd())) { throw 'Original mount block not found' }
 $content = $content.Replace($oldMount.TrimEnd(), $newMount.TrimEnd())
 
