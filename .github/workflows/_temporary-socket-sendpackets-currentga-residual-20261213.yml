@@ -31,6 +31,7 @@ jobs:
           $content = Get-Content $path -Raw
           $content = $content.Replace('internal static class Program', 'internal static partial class Program')
           $content = $content.Replace('listener.AcceptAsync().AsTask()', 'listener.AcceptAsync()')
+          $content = $content.Replace('throwing.Dispose();', '((IDisposable)throwing).Dispose();')
           Set-Content -Path $path -Value $content -Encoding UTF8
           New-Item -ItemType Directory -Force evidence | Out-Null
           Get-FileHash -Algorithm SHA256 $path, '.github/labs/socket-sendpackets-residual/SocketResidual.csproj' |
