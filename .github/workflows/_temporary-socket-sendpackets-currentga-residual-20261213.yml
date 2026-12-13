@@ -1,0 +1,88 @@
+name: temporary-socket-sendpackets-currentga-residual-20261213
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-socket-sendpackets-currentga-residual-20261213.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact current supported SDKs
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.405
+            11.0.101
+
+      - name: Prepare exact harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = '.github/labs/socket-sendpackets-residual/Program.cs'
+          $content = Get-Content $path -Raw
+          $content = $content.Replace('internal static class Program', 'internal static partial class Program')
+          $content = $content.Replace('listener.AcceptAsync().AsTask()', 'listener.AcceptAsync()')
+          Set-Content -Path $path -Value $content -Encoding UTF8
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          Get-FileHash -Algorithm SHA256 $path, '.github/labs/socket-sendpackets-residual/SocketResidual.csproj' |
+            Select-Object Path, Hash | ConvertTo-Json | Set-Content evidence/harness-sha256.json
+          dotnet --info | Set-Content evidence/dotnet-info.txt
+          dotnet --list-sdks | Set-Content evidence/dotnet-sdks.txt
+          dotnet --list-runtimes | Set-Content evidence/dotnet-runtimes.txt
+
+      - name: Build current-GA harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = '.github/labs/socket-sendpackets-residual/SocketResidual.csproj'
+          dotnet restore $project --nologo /p:RestoreIgnoreFailedSources=true 2>&1 | Tee-Object evidence/restore.log
+          dotnet build $project -c Release -f net10.0 --no-restore --nologo 2>&1 | Tee-Object evidence/build-net10.log
+          dotnet build $project -c Release -f net11.0 --no-restore --nologo 2>&1 | Tee-Object evidence/build-net11.log
+
+      - name: Run stock/fail-closed matrix
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+          $env:DOTNET_NOLOGO = '1'
+          $env:COMPlus_DbgEnableMiniDump = '1'
+          $env:COMPlus_DbgMiniDumpType = '4'
+
+          function Run-Lane([string]$tfm, [string]$mode, [int]$iterations) {
+            $dll = ".github/labs/socket-sendpackets-residual/bin/Release/$tfm/SocketResidual.dll"
+            $json = "evidence/$tfm-$mode.json"
+            $log = "evidence/$tfm-$mode.log"
+            $exit = "evidence/$tfm-$mode.exitcode.txt"
+            $env:COMPlus_DbgMiniDumpName = "$env:GITHUB_WORKSPACE/evidence/$tfm-$mode-%e-%p.dmp"
+            & dotnet $dll $mode $json $iterations *> $log
+            $LASTEXITCODE | Set-Content $exit
+          }
+
+          Run-Lane net10.0 buffer 20
+          Run-Lane net10.0 setup 10
+          Run-Lane net11.0 buffer 20
+          Run-Lane net11.0 setup 10
+
+          Get-ChildItem evidence -File | Sort-Object Name |
+            ForEach-Object { "{0}  {1}  {2}" -f ((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()), $_.Length, $_.Name } |
+            Set-Content evidence/SHA256SUMS.txt
+          exit 0
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: socket-sendpackets-currentga-residual-evidence
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
