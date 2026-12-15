@@ -1,0 +1,128 @@
+name: temporary-zip-cve133285-patched-release-matrix-20261215
+
+on:
+  push:
+    paths:
+      - '.github/workflows/_temporary-zip-cve133285-patched-release-matrix-20261215.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - windows-2022
+          - macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install exact patched SDK gates
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.405
+            11.0.101
+
+      - name: Build deterministic probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = '.github/security/zip-cve133285-missed-fix-20261215/ZipMissedFixProbe.csproj'
+          dotnet restore $project --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'restore failed' }
+          dotnet build $project -c Release --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+
+      - name: Run semantic release differential
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $projectRoot = Resolve-Path '.github/security/zip-cve133285-missed-fix-20261215'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'zip-cve133285-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          dotnet --info | Set-Content -Encoding UTF8 (Join-Path $evidence 'dotnet-info.txt')
+          dotnet --list-sdks | Set-Content -Encoding UTF8 (Join-Path $evidence 'dotnet-sdks.txt')
+          dotnet --list-runtimes | Set-Content -Encoding UTF8 (Join-Path $evidence 'dotnet-runtimes.txt')
+
+          $env:PROBE_SDK = '10.0.405'
+          $dll10 = Join-Path $projectRoot 'bin/Release/net10.0/ZipMissedFixProbe.dll'
+          dotnet $dll10 (Join-Path $evidence 'net10') | Set-Content -Encoding UTF8 (Join-Path $evidence 'net10-console.json')
+          if ($LASTEXITCODE -ne 0) { throw 'net10 probe failed' }
+
+          $env:PROBE_SDK = '11.0.101'
+          $dll11 = Join-Path $projectRoot 'bin/Release/net11.0/ZipMissedFixProbe.dll'
+          dotnet $dll11 (Join-Path $evidence 'net11') | Set-Content -Encoding UTF8 (Join-Path $evidence 'net11-console.json')
+          if ($LASTEXITCODE -ne 0) { throw 'net11 probe failed' }
+
+      - name: Run bounded Linux quota consequence
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$GITHUB_WORKSPACE/zip-cve133285-evidence"
+          project="$GITHUB_WORKSPACE/.github/security/zip-cve133285-missed-fix-20261215"
+          mountpoint=/mnt/zip-cve133285-quota
+          sudo mkdir -p "$mountpoint"
+
+          cleanup() {
+            sudo umount "$mountpoint" 2>/dev/null || true
+            sudo rm -rf "$mountpoint" || true
+          }
+          trap cleanup EXIT
+
+          sudo mount -t tmpfs -o size=64m tmpfs "$mountpoint"
+          sudo chmod 0777 "$mountpoint"
+          export PROBE_SDK=10.0.405
+          dotnet "$project/bin/Release/net10.0/ZipMissedFixProbe.dll" "$evidence/net10-quota" "$mountpoint/work" > "$evidence/net10-quota-console.json"
+          sudo umount "$mountpoint"
+
+          sudo mount -t tmpfs -o size=64m tmpfs "$mountpoint"
+          sudo chmod 0777 "$mountpoint"
+          export PROBE_SDK=11.0.101
+          dotnet "$project/bin/Release/net11.0/ZipMissedFixProbe.dll" "$evidence/net11-quota" "$mountpoint/work" > "$evidence/net11-quota-console.json"
+          sudo umount "$mountpoint"
+
+      - name: Copy exact shipped assemblies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'zip-cve133285-evidence'
+          foreach ($tfm in @('net10','net11')) {
+            $row = Get-Content (Join-Path $evidence "$tfm/result.json") -Raw | ConvertFrom-Json
+            $destination = Join-Path $evidence "assemblies/$tfm"
+            New-Item -ItemType Directory -Force $destination | Out-Null
+            Copy-Item -LiteralPath $row.compressionAssembly.path -Destination (Join-Path $destination 'System.IO.Compression.dll')
+            Copy-Item -LiteralPath $row.zipFileAssembly.path -Destination (Join-Path $destination 'System.IO.Compression.ZipFile.dll')
+          }
+
+      - name: Verify all gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--root "$GITHUB_WORKSPACE/zip-cve133285-evidence" --os "${{ matrix.os }}")
+          if [[ "${{ matrix.os }}" == "ubuntu-24.04" ]]; then args+=(--quota); fi
+          python3 .github/security/zip-cve133285-missed-fix-20261215/verify_results.py "${args[@]}"
+
+      - name: Build evidence manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/zip-cve133285-evidence"
+          find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip-cve133285-${{ matrix.os }}
+          path: zip-cve133285-evidence
+          if-no-files-found: error
+          retention-days: 7
