@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/_temporary-zip-cve133285-patched-release-matrix-20261215.yml'
+      - '.github/security/zip-cve133285-missed-fix-20261215/**'
 
 permissions:
   contents: read
@@ -122,7 +123,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: zip-cve133285-${{ matrix.os }}
+          name: zip-cve133285-v2-${{ matrix.os }}
           path: zip-cve133285-evidence
           if-no-files-found: error
           retention-days: 7
